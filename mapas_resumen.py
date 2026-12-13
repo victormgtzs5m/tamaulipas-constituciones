@@ -25,6 +25,39 @@ def preparar_identidad_mapa(datos):
     return r
 
 
+def combinar_agua_grid(mapa, muestras):
+    """Prioriza el ultimo muestreo valido por terminacion y yacimiento."""
+    result = mapa.copy()
+    result["FUENTE_WC_GRID"] = "Historia mensual"
+    result["FECHA_WC_LAB"] = pd.NaT
+    if muestras.empty:
+        return result
+
+    samples = muestras.copy()
+    samples["_TERM_WC"] = clave(samples["TERMINACION"])
+    if "YACIMIENTO" in samples:
+        yac = clave(samples["YACIMIENTO"]).replace("", pd.NA)
+    else:
+        yac = pd.Series(pd.NA, index=samples.index, dtype="string")
+    suffix = samples["TERMINACION"].astype("string").str.strip().str.extract(r"[_-]\s*([A-Za-z][A-Za-z0-9]*)$", expand=False)
+    samples["_YAC_WC"] = yac.fillna(clave(suffix)).replace("", pd.NA)
+    samples["FECHA MUESTREO"] = pd.to_datetime(samples["FECHA MUESTREO"], errors="coerce").dt.normalize()
+    samples["% AGUA LAB"] = pd.to_numeric(samples["% AGUA LAB"], errors="coerce")
+    samples = samples.loc[samples["_TERM_WC"].ne("") & samples["_YAC_WC"].notna()
+                          & samples["FECHA MUESTREO"].notna() & samples["% AGUA LAB"].between(0, 100)]
+
+    keys = ["_TERM_WC", "_YAC_WC"]
+    lab = (samples.groupby(keys + ["FECHA MUESTREO"], as_index=False)["% AGUA LAB"].mean()
+           .sort_values("FECHA MUESTREO").drop_duplicates(keys, keep="last").set_index(keys))
+    lookup = pd.MultiIndex.from_arrays([clave(result["TERMINACION"]), clave(result["YACIMIENTO"])])
+    values = lab.reindex(lookup).reset_index(drop=True)
+    use_lab = values["% AGUA LAB"].notna().to_numpy()
+    result.loc[use_lab, "ULTIMO_WC"] = values.loc[use_lab, "% AGUA LAB"].to_numpy()
+    result.loc[use_lab, "FUENTE_WC_GRID"] = "Laboratorio"
+    result.loc[use_lab, "FECHA_WC_LAB"] = values.loc[use_lab, "FECHA MUESTREO"].to_numpy()
+    return result
+
+
 def contadores_estados(mapa, colores, estados_activos=None):
     """Cuenta pozos fisicos unicos dentro del yacimiento y filtros actuales."""
     grupos = [

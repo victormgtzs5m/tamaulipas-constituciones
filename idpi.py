@@ -2,7 +2,7 @@
 import numpy as np
 import pandas as pd
 
-VERSION_MODELO = 7
+VERSION_MODELO = 8
 PESOS_IDPI = {"S_NP12": .25, "S_PRESION": .25, "S_AGUA": .15, "S_RGA": .10, "S_QO3": .10, "S_RELACION": .15}
 M3_A_BBL = 6.289810770
 M3_A_PC = 35.3147
@@ -175,18 +175,18 @@ def calcular_idpi(produccion, presiones, muestras, yacimiento, fecha_corte=None,
     r["IDPI"]=r.IDPI.clip(0,100)
     return r
 
-def interpolar_idpi(mapa, contorno, x_col, y_col, grid_n=180, radio=1500):
+def interpolar_idpi(mapa, contorno, x_col, y_col, grid_n=180, radio=1500, *, variable="IDPI", unidad="puntos"):
     """IDW local: 3-6 coordenadas, dentro de su envolvente y radio maximo."""
     from scipy.spatial import cKDTree, Delaunay, QhullError
     from matplotlib.path import Path
     datos = mapa.copy()
-    for col in [x_col, y_col, "IDPI"]:
+    for col in [x_col, y_col, variable]:
         datos[col] = pd.to_numeric(datos[col], errors="coerce")
     datos = datos.replace({x_col: {np.inf: np.nan, -np.inf: np.nan},
                            y_col: {np.inf: np.nan, -np.inf: np.nan}})
-    datos = datos.loc[datos["IDPI"].between(0, 100)].dropna(subset=[x_col, y_col]).copy()
-    datos["VALOR_KRIGING"] = datos["IDPI"]
-    puntos = datos.groupby([x_col, y_col], as_index=False)["IDPI"].mean()
+    datos = datos.loc[datos[variable].between(0, 100)].dropna(subset=[x_col, y_col]).copy()
+    datos["VALOR_KRIGING"] = datos[variable]
+    puntos = datos.groupby([x_col, y_col], as_index=False)[variable].mean()
     if len(puntos) < 3:
         return None
     xy = puntos[[x_col, y_col]].to_numpy(dtype=float)
@@ -210,7 +210,7 @@ def interpolar_idpi(mapa, contorno, x_col, y_col, grid_n=180, radio=1500):
     vecinos = distancia <= radio
     pesos = np.where(vecinos, 1 / np.maximum(distancia, 1e-6) ** 2, 0)
     total = pesos.sum(axis=1)
-    valores = puntos["IDPI"].to_numpy()[indice]
+    valores = puntos[variable].to_numpy()[indice]
     z = np.divide((pesos * valores).sum(axis=1), total,
                   out=np.full(len(grid), np.nan), where=total > 0)
     mask = (vecinos.sum(axis=1) >= 3) & (hull.find_simplex(grid) >= 0)
@@ -218,4 +218,4 @@ def interpolar_idpi(mapa, contorno, x_col, y_col, grid_n=180, radio=1500):
     z = np.where(mask, z, np.nan).reshape(xx.shape)
     if not np.isfinite(z).any():
         return None
-    return xi, yi, z, datos, 0.0, 100.0, "puntos"
+    return xi, yi, z, datos, 0.0, 100.0, unidad

@@ -17,13 +17,14 @@ from io import BytesIO
 import importlib
 import inspect
 import idpi as _idpi
+from fracturamiento import excel_frac as leer_hoja_frac
 
 
 # Streamlit puede conservar el modulo anterior en memoria al actualizar app.py.
-if getattr(_idpi, "VERSION_MODELO", 0) != 7:
+if getattr(_idpi, "VERSION_MODELO", 0) != 8:
     importlib.invalidate_caches()
     _idpi = importlib.reload(_idpi)
-if getattr(_idpi, "VERSION_MODELO", 0) != 7:
+if getattr(_idpi, "VERSION_MODELO", 0) != 8:
     raise RuntimeError(
         "La version instalada de idpi.py esta desactualizada. "
         "Actualiza app.py, idpi.py y presion_interpolada.py juntos "
@@ -288,6 +289,62 @@ def cargar_inyectores():
     df["VI_BLS"] = df["Vi"] * 6.28981
 
     return df
+
+def preparar_inyectores_operando_mapa(coord, x_col, y_col, yacimiento=None):
+    iny = cargar_inyectores()
+
+    if iny.empty or "Operando" not in iny.columns:
+        return pd.DataFrame()
+
+    iny = iny.copy()
+    iny["Operando"] = iny["Operando"].fillna("").astype(str).str.strip()
+    iny = iny[iny["Operando"] != ""].copy()
+
+    if iny.empty:
+        return pd.DataFrame()
+
+    if yacimiento is not None:
+        iny = iny[
+            iny["Yacimiento"].str.strip().str.upper() == str(yacimiento).strip().upper()
+        ].copy()
+
+    if iny.empty:
+        return pd.DataFrame()
+
+    coord_iny = coord.copy()
+    coord_iny = coord_iny.loc[
+        :,
+        ~coord_iny.columns.astype(str).str.startswith("Unnamed")
+    ]
+    coord_iny = normalizar_columnas(coord_iny)
+
+    cols_coord_iny = ["TERMINACION", "POZO", "CIMA X UTM", "CIMA Y UTM"]
+
+    if any(c not in coord_iny.columns for c in cols_coord_iny) or "TERMINACION" not in iny.columns:
+        return pd.DataFrame()
+
+    iny["TERMINACION"] = iny["TERMINACION"].astype(str).str.strip()
+    coord_iny["TERMINACION"] = coord_iny["TERMINACION"].astype(str).str.strip()
+    coord_iny["POZO"] = coord_iny["POZO"].astype(str).str.strip()
+    coord_iny = coord_iny[cols_coord_iny].drop_duplicates(subset=["TERMINACION"]).copy()
+
+    coord_iny[x_col] = pd.to_numeric(coord_iny["CIMA X UTM"], errors="coerce")
+    coord_iny[y_col] = pd.to_numeric(coord_iny["CIMA Y UTM"], errors="coerce")
+
+    iny["POZO"] = iny["Pozo"].astype(str).str.strip()
+    iny[COL_YAC] = iny["Yacimiento"]
+
+    iny_mapa = iny.merge(
+        coord_iny[["TERMINACION", "POZO", x_col, y_col]],
+        on="TERMINACION",
+        how="left"
+    )
+    iny_mapa["POZO"] = iny_mapa["POZO_y"].fillna(iny_mapa["POZO_x"])
+    iny_mapa = iny_mapa.drop(columns=[c for c in ["POZO_x", "POZO_y"] if c in iny_mapa.columns])
+    iny_mapa[x_col] = pd.to_numeric(iny_mapa[x_col], errors="coerce")
+    iny_mapa[y_col] = pd.to_numeric(iny_mapa[y_col], errors="coerce")
+
+    return iny_mapa.dropna(subset=[x_col, y_col]).copy()
 
 def inyeccion():
     st.markdown(
@@ -3312,7 +3369,7 @@ def crear_heatmap_kriging_burbujas(
             datos = datos.dropna(subset=[x_col, y_col, variable]).copy()
             contorno = contorno.dropna(subset=["X", "Y"]).copy()
 
-            datos = datos[datos[variable] > 0].copy()
+            datos = datos.loc[datos[variable].gt(0)].copy()
 
             if variable in ["NP_BLS", "NP_12M_BLS", "NP_24M_BLS", "NP_60M_BLS", "WP_BLS", "WINJ_BLS"]:
                 datos["VALOR_KRIGING"] = datos[variable] / 1000
@@ -3446,6 +3503,7 @@ def mapa_burbujas(
         unsafe_allow_html=True
     )
 
+    color_nombre_pozo = "#595959" if es_modulo_mapas else "black"
     seleccion_animada = False
     if modulo_animado:
         st.subheader("Modo Animado")
@@ -4097,62 +4155,6 @@ def mapa_burbujas(
                 "Kriging esférico sobre grid 120 × 120 dentro del contorno, escala fija. "
                 "Sin superficie cuando no hay al menos tres ubicaciones no alineadas."
             )
-
-    def preparar_inyectores_operando_burbujas():
-        iny = cargar_inyectores()
-
-        if iny.empty or "Operando" not in iny.columns:
-            return pd.DataFrame()
-
-        iny = iny.copy()
-        iny["Operando"] = iny["Operando"].fillna("").astype(str).str.strip()
-        iny = iny[iny["Operando"] != ""].copy()
-
-        if iny.empty:
-            return pd.DataFrame()
-
-        if not ver_todos_campo and not ver_campanas_global:
-            iny = iny[
-                iny["Yacimiento"].astype(str).str.upper() == str(yac_mapa).upper()
-            ].copy()
-
-        if iny.empty:
-            return pd.DataFrame()
-
-        coord_iny = coord.copy()
-        coord_iny = coord_iny.loc[
-            :,
-            ~coord_iny.columns.astype(str).str.startswith("Unnamed")
-        ]
-        coord_iny = normalizar_columnas(coord_iny)
-
-        cols_coord_iny = ["TERMINACION", "POZO", "CIMA X UTM", "CIMA Y UTM"]
-
-        if any(c not in coord_iny.columns for c in cols_coord_iny) or "TERMINACION" not in iny.columns:
-            return pd.DataFrame()
-
-        iny["TERMINACION"] = iny["TERMINACION"].astype(str).str.strip()
-        coord_iny["TERMINACION"] = coord_iny["TERMINACION"].astype(str).str.strip()
-        coord_iny["POZO"] = coord_iny["POZO"].astype(str).str.strip()
-        coord_iny = coord_iny[cols_coord_iny].drop_duplicates(subset=["TERMINACION"]).copy()
-
-        coord_iny[x_col] = pd.to_numeric(coord_iny["CIMA X UTM"], errors="coerce")
-        coord_iny[y_col] = pd.to_numeric(coord_iny["CIMA Y UTM"], errors="coerce")
-
-        iny["POZO"] = iny["Pozo"].astype(str).str.strip()
-        iny[COL_YAC] = iny["Yacimiento"]
-
-        iny_mapa = iny.merge(
-            coord_iny[["TERMINACION", "POZO", x_col, y_col]],
-            on="TERMINACION",
-            how="left"
-        )
-        iny_mapa["POZO"] = iny_mapa["POZO_y"].fillna(iny_mapa["POZO_x"])
-        iny_mapa = iny_mapa.drop(columns=[c for c in ["POZO_x", "POZO_y"] if c in iny_mapa.columns])
-        iny_mapa[x_col] = pd.to_numeric(iny_mapa[x_col], errors="coerce")
-        iny_mapa[y_col] = pd.to_numeric(iny_mapa[y_col], errors="coerce")
-
-        return iny_mapa.dropna(subset=[x_col, y_col]).copy()
 
     # Esta capa es opcional; no consultar ni combinar inyectores hasta que el
     # usuario la active.
@@ -4876,10 +4878,12 @@ def mapa_burbujas(
 
                 st.markdown("---")
 
+        tipo_actual = tipo_mapa if usar_panel_filtros_mapa else st.session_state.get(tipo_mapa_key)
+        grid_agua = not ver_todos_campo and tipo_actual == "Mapa Grid" and variable == "ULTIMO_WC"
         mostrar_nombres = st.checkbox(
             "Mostrar nombres de pozos",
-            value=True,
-            key=f"mostrar_nombres_mapa_{modo_mapa}"
+            value=not grid_agua,
+            key=f"mostrar_nombres_mapa_{modo_mapa}" + ("_wc_grid" if grid_agua else "")
         )
         if animar_tiempo_activo or forzar_campanas_global:
             solo_pozos_con_acum = False
@@ -4897,8 +4901,12 @@ def mapa_burbujas(
                 key=mostrar_valores_key
             )
 
-    if mostrar_inyectores_operando:
-        inyectores_operando_mapa = preparar_inyectores_operando_burbujas()
+    destacar_operando = es_modulo_mapas and not ver_todos_campo and not ver_campanas_global
+    morado_operando = "#A020F0"
+    if es_modulo_mapas or mostrar_inyectores_operando:
+        inyectores_operando_mapa = preparar_inyectores_operando_mapa(
+            coord, x_col, y_col, None if ver_todos_campo or ver_campanas_global else yac_mapa,
+        )
 
     if ver_campanas_global and not ver_rma_global:
         if mostrar_todas_campanas_por_yacimiento:
@@ -5203,7 +5211,16 @@ def mapa_burbujas(
     ]
     if es_modulo_mapas:
         from mapas_resumen import contadores_estados
-        contadores_mapa.extend(contadores_estados(mapa, colores_estado_base, estados_activos_mapa))
+
+        pozos_iny_operando = 0
+        if not inyectores_operando_mapa.empty:
+            pozos = inyectores_operando_mapa["POZO"].dropna()
+            pozos_iny_operando = normalizar_clave_texto(pozos).replace("", pd.NA).nunique()
+        contadores_mapa.append(("Inyectores Operando", pozos_iny_operando, morado_operando))
+        contadores_mapa.extend(
+            contador for contador in contadores_estados(mapa, colores_estado_base, estados_activos_mapa)
+            if contador[0] != "Inyector de Agua Operando"
+        )
     if mostrar_salinidad_kriging:
         contadores_mapa.append(
             ("Pozos Kriging Salinidad", conteos_muestras_kriging.get("Salinidad", 0), "#DC2626")
@@ -5409,6 +5426,43 @@ def mapa_burbujas(
     aplicar_zoom_pozo = pozo_zoom != "Todos" and pozo_zoom_anterior != pozo_zoom
     st.session_state[mapa_zoom_state_key] = pozo_zoom
     color_burbuja = color_variable.get(variable, "green")
+    verde_operando = "#00FF7F"
+    relleno_iny_operando = morado_operando
+    terminaciones_iny = set()
+    inyectores_pendientes = inyectores_operando_mapa
+    if destacar_operando and not inyectores_operando_mapa.empty:
+        terminaciones_iny = set(normalizar_clave_texto(inyectores_operando_mapa[COL_POZO]))
+
+    def colores_operando(pozos, base):
+        if not destacar_operando:
+            return base
+        if variable == "WINJ_BLS" and terminaciones_iny:
+            operando = normalizar_clave_texto(pozos[COL_POZO]).isin(terminaciones_iny)
+            return np.where(operando, morado_operando, base)
+        if variable in {"NP_BLS", "NP_12M_BLS", "NP_24M_BLS", "NP_60M_BLS", "NP_NORM_MB"} and "OP" in estados_activos_mapa:
+            return np.where(pozos["ESTADO_MAPA"].eq("OP"), verde_operando, base)
+        return base
+
+    def opacidad_burbujas(colores, opacidad_base):
+        if isinstance(colores, str):
+            return opacidad_base
+        activos = np.isin(colores, [verde_operando, morado_operando])
+        return np.where(colores == morado_operando, 1.0, np.where(activos, 0.95, opacidad_base))
+
+    def quitar_inyectores_con_burbuja(pozos, burbujas):
+        if pozos.empty or burbujas.empty:
+            return pozos
+        con_burbuja = normalizar_clave_texto(burbujas[COL_POZO])
+        return pozos.loc[~normalizar_clave_texto(pozos[COL_POZO]).isin(con_burbuja)]
+
+    def tamanos_inyectores_operando(pozos):
+        volumen = pd.to_numeric(mapa["WINJ_BLS"], errors="coerce").fillna(0)
+        por_terminacion = volumen.groupby(normalizar_clave_texto(mapa[COL_POZO])).max()
+        valores = normalizar_clave_texto(pozos[COL_POZO]).map(por_terminacion).fillna(0)
+        maximo = volumen.max()
+        if pd.notna(maximo) and maximo > 0:
+            return np.where(valores.gt(0), 18 + valores / maximo * 50, 12)
+        return 12
 
     if not ver_todos_campo and not ver_campanas_global and not animar_tiempo and tipo_mapa != "Mapa Grid":
 
@@ -5421,7 +5475,7 @@ def mapa_burbujas(
 
         if max_val > 0:
 
-            mapa["SIZE"] = 18 + (mapa[variable] / max_val) * 80
+            mapa["SIZE"] = 18 + (mapa[variable] / max_val) * 50
         else:
             mapa["SIZE"] = 18
 
@@ -5999,6 +6053,43 @@ def mapa_burbujas(
                 "AREA_M2":"Área [m²]","RADIO_M":"Radio [m]","ESTADO_DATOS":"Estado del cálculo",
                 "EN_MAPA":"En mapa","MOTIVO":"Motivo"}), hide_index=True, width="stretch")
 
+    def dibujar_trayectorias_pozos(figura, pozos, gis=False):
+        if not es_modulo_mapas or ver_todos_campo or ver_campanas_global:
+            return
+
+        columnas = ["SUP X UTM", "SUP Y UTM", "CIMA X UTM", "CIMA Y UTM"]
+        if not set(columnas).issubset(pozos.columns):
+            return
+
+        coordenadas = (
+            pozos.loc[pozos["ESTADO_MAPA"].isin(estados_activos_mapa), columnas]
+            .apply(pd.to_numeric, errors="coerce")
+            .drop_duplicates()
+            .to_numpy(dtype=float)
+        )
+        superficie, cima = coordenadas[:, :2], coordenadas[:, 2:]
+        validas = np.isfinite(coordenadas).all(axis=1) & (superficie != cima).any(axis=1)
+        if not validas.any():
+            return
+
+        extremos = coordenadas[validas].reshape(-1, 2)
+        if gis:
+            puntos = convertir_utm_a_latlon(pd.DataFrame(extremos, columns=["X", "Y"]), "X", "Y")
+            extremos = puntos[["LON", "LAT"]].to_numpy()
+
+        # Separa los pozos con valores vac?os para dibujarlos en una sola traza.
+        segmentos = np.full((validas.sum(), 3, 2), np.nan)
+        segmentos[:, :2, :] = extremos.reshape(-1, 2, 2)
+        x, y = segmentos.reshape(-1, 2).T
+        estilo = dict(
+            mode="lines", line=dict(color="black", width=1.5),
+            name="Trayectorias", hoverinfo="skip", connectgaps=False,
+        )
+        if gis:
+            figura.add_trace(go.Scattermapbox(lon=x, lat=y, **estilo))
+        else:
+            figura.add_trace(go.Scatter(x=x, y=y, **estilo))
+
     meses_visibles = None
     if modulo_animado and animar_tiempo and not seleccion_animada and not ver_todos_campo and yac_mapa == "JSA":
         periodos = {"\u00daltimos 10 a\u00f1os": 120, "\u00daltimos 20 a\u00f1os": 240, "Historia completa": None}
@@ -6192,10 +6283,12 @@ def mapa_burbujas(
                 return
 
         fig_gis = go.Figure()
+        dibujar_trayectorias_pozos(fig_gis, mapa, gis=True)
 
         if not ver_todos_campo:
 
             mapa_burb = mapa_gis[mapa_gis[variable] > 0].copy()
+            colores_gis = colores_operando(mapa_burb, color_burbuja)
 
             if not mapa_burb.empty:
 
@@ -6205,11 +6298,14 @@ def mapa_burbujas(
                         lon=mapa_burb["LON"],
                         mode="markers+text" if mostrar_nombres else "markers",
                         text=mapa_burb["POZO"] if mostrar_nombres else None,
+                        textfont=dict(color=color_nombre_pozo) if es_modulo_mapas else None,
                         textposition="top center",
                         marker=dict(
                             size=mapa_burb["SIZE"],
-                            color=color_burbuja,
-                            opacity=0.45
+                            color=(np.where(colores_gis == morado_operando, relleno_iny_operando, colores_gis)
+                                   if destacar_operando and variable == "WINJ_BLS" and terminaciones_iny
+                                   else colores_gis),
+                            opacity=opacidad_burbujas(colores_gis, 0.45)
                         ),
                         name="Producción acumulada",
                         customdata=mapa_burb[
@@ -6359,8 +6455,9 @@ def mapa_burbujas(
                         mode="markers+text" if mostrar_nombres else "markers",
                         text=tmp["POZO"] if mostrar_nombres else None,
                         textposition=posicion_nombre,
+                        textfont=dict(color=color_nombre_pozo) if es_modulo_mapas else None,
                         marker=dict(
-                            size=9,
+                            size=6 if es_modulo_mapas else 9,
                             color=color
                         ),
                         name=sap,
@@ -6399,8 +6496,9 @@ def mapa_burbujas(
                         mode="markers+text" if mostrar_nombres else "markers",
                         text=tmp["POZO"] if mostrar_nombres else None,
                         textposition=posicion_nombre,
+                        textfont=dict(color=color_nombre_pozo) if es_modulo_mapas else None,
                         marker=dict(
-                            size=9 if ver_todos_campo else 7,
+                            size=5 if es_modulo_mapas else 7,
                             color=color
                         ),
                         name=etiqueta_estado_mapa(estado),
@@ -6492,17 +6590,19 @@ def mapa_burbujas(
                     showlegend=True
                 ))
 
-        if mostrar_inyectores_operando and not inyectores_operando_mapa.empty:
-            iny_gis = convertir_utm_a_latlon(inyectores_operando_mapa, x_col, y_col)
+        if destacar_operando and variable == "WINJ_BLS":
+            inyectores_pendientes = quitar_inyectores_con_burbuja(inyectores_pendientes, mapa_burb)
+        if (destacar_operando or mostrar_inyectores_operando) and not inyectores_pendientes.empty:
+            iny_gis = convertir_utm_a_latlon(inyectores_pendientes, x_col, y_col)
 
             fig_gis.add_trace(go.Scattermapbox(
                 lat=iny_gis["LAT"],
                 lon=iny_gis["LON"],
                 mode="markers",
                 marker=dict(
-                    size=14 if ver_todos_campo else 22,
-                    color="#800080",
-                    opacity=0.95
+                    size=tamanos_inyectores_operando(iny_gis) if destacar_operando else (14 if ver_todos_campo else 22),
+                    color=relleno_iny_operando if destacar_operando else "#800080",
+                    opacity=1 if destacar_operando else 0.95
                 ),
                 name="Inyectores operando",
                 customdata=iny_gis[["POZO", COL_YAC, "Operando", "VI_BLS"]],
@@ -6686,6 +6786,7 @@ def mapa_burbujas(
     # MAPA UTM
     # =====================================================
     fig = go.Figure()
+    dibujar_trayectorias_pozos(fig, mapa)
 
     # En los mapas de muestras se muestran todos los pozos del yacimiento con
     # una simbología neutra. Los pozos usados por el kriging se superponen
@@ -6698,8 +6799,8 @@ def mapa_burbujas(
             mode="markers+text" if mostrar_nombres else "markers",
             text=pozos_base_muestras[COL_POZO] if mostrar_nombres else None,
             textposition="top center",
-            textfont=dict(size=10, color="black", family="Arial"),
-            marker=dict(size=7, color="#D1D5DB", line=dict(color="#4B5563", width=1)),
+            textfont=dict(size=10, color=color_nombre_pozo, family="Arial"),
+            marker=dict(size=5 if es_modulo_mapas else 7, color="#D1D5DB", line=dict(color="#4B5563", width=1)),
             name="Pozos del yacimiento",
             customdata=pozos_base_muestras[[COL_POZO, COL_YAC]],
             hovertemplate=(
@@ -6741,7 +6842,7 @@ def mapa_burbujas(
             mode="markers+text" if mostrar_nombres else "markers",
             text=datos_m["POZO"] if mostrar_nombres else None,
             textposition="top center",
-            textfont=dict(size=10, color="black", family="Arial"),
+            textfont=dict(size=10, color=color_nombre_pozo, family="Arial"),
             marker=dict(
                 size=14 if nombre_muestra == "Presión" else 10,
                 color=datos_m["VALOR_KRIGING"],
@@ -6850,6 +6951,25 @@ def mapa_burbujas(
                 datos_idpi = mapa_grid.loc[mapa_grid["IDPI"].notna()].copy()
                 datos_idpi["VALOR_KRIGING"] = datos_idpi["IDPI"]
                 resultado_heatmap = ([], [], np.array([]), datos_idpi, 0, 100, "puntos")
+        elif variable == "ULTIMO_WC":
+            import mapas_resumen as _resumen_mapas
+            if not hasattr(_resumen_mapas, "combinar_agua_grid"):
+                _resumen_mapas = importlib.reload(_resumen_mapas)
+            mapa_grid = _resumen_mapas.combinar_agua_grid(mapa_grid, load_muestreos_agua())
+            elegibles = mapa_grid["ULTIMO_WC"].gt(0) | mapa_grid["FUENTE_WC_GRID"].eq("Laboratorio")
+            resultado_heatmap = interpolar_idpi(
+                mapa_grid.loc[elegibles], contorno, x_col, y_col, grid_n=180, radio=1500,
+                variable="ULTIMO_WC", unidad="%",
+            )
+            if resultado_heatmap is None:
+                salida_mapa_burbujas.info(
+                    "No hay soporte suficiente para dibujar contornos de agua con estos filtros."
+                )
+                return
+            salida_mapa_burbujas.caption(
+                "Escala fija de 0 a 100 %. Se ponderan de 3 a 6 ubicaciones a menos de 1.5 km. "
+                "Las zonas grises quedan fuera del soporte de los datos."
+            )
         else:
             resultado_heatmap = crear_heatmap_kriging_burbujas(
                 mapa=mapa_grid,
@@ -6863,7 +6983,15 @@ def mapa_burbujas(
                 return
 
         xi, yi, zi_masked, datos_heat, zmin, zmax, unidad = resultado_heatmap
-        #xi, yi, zi_masked, datos_heat = resultado_heatmap
+        if variable == "ULTIMO_WC":
+            laboratorio = datos_heat["FUENTE_WC_GRID"].eq("Laboratorio")
+            salida_mapa_burbujas.caption(
+                f"Datos usados para el Grid \u00b7 Laboratorio: {laboratorio.sum():,} \u00b7 "
+                f"Historia mensual: {(~laboratorio).sum():,}."
+            )
+            datos_heat = datos_heat.assign(
+                FECHA_WC_GRID_TXT=datos_heat["FECHA_WC_LAB"].dt.strftime("%d/%m/%Y").fillna("")
+            )
 
         nombre_variable = {
             "NP_BLS": "Aceite acumulado Np",
@@ -6914,6 +7042,7 @@ def mapa_burbujas(
             contorno_plot = pd.DataFrame()
             asignacion_plot = pd.DataFrame()
 
+        contorno_wc = variable == "ULTIMO_WC"
         if np.isfinite(np.asarray(zi_masked)).any():
             # Wp y Winj: bandas sobre el rango real de la superficie, sin saturar
             # la escala con percentiles de los valores puntuales de los pozos.
@@ -6939,6 +7068,12 @@ def mapa_burbujas(
                     f"{etiqueta_agua} en contornos · rango interpolado: {minimo_agua:,.2f} a "
                     f"{maximo_agua:,.2f} {unidad}. Escala ajustada al yacimiento seleccionado."
                 )
+            if contorno_wc:
+                contornos_agua = dict(
+                    coloring="fill", showlines=True, showlabels=True,
+                    start=0, end=100, size=10, labelformat=".0f",
+                    labelfont=dict(size=11, color="#123266"),
+                )
             # Superficie interpolada del mapa grid
             fig_heat.add_trace(
                 go.Contour(
@@ -6947,18 +7082,26 @@ def mapa_burbujas(
                     z=zi_masked,
                     zmin=zmin,
                     zmax=zmax,
-                    colorscale="RdYlGn" if variable == "IDPI" else "Turbo",
-                    opacity=0.80,
+                    colorscale=(
+                        [[0, "#FFFFFF"], [.25, "#DCE8FF"], [.5, "#9EBEFF"],
+                         [.75, "#537DE8"], [1, "#1742C4"]] if variable == "ULTIMO_WC"
+                        else "RdYlGn" if variable == "IDPI" else "Turbo"
+                    ),
+                    opacity=1 if variable == "ULTIMO_WC" else 0.80,
                     connectgaps=False,
-                    autocontour=False if variable == "IDPI" or (variable in ("WINJ_BLS", "WP_BLS") and maximo_agua > minimo_agua) else True,
+                    autocontour=not (
+                        variable == "IDPI" or contorno_wc
+                        or (variable in ("WINJ_BLS", "WP_BLS") and maximo_agua > minimo_agua)
+                    ),
                     contours=(dict(
                         coloring="fill", showlines=True, showlabels=True,
                         start=0, end=100, size=10,
                         labelfont=dict(size=10, color="#333333")
-                    ) if variable == "IDPI" else contornos_agua if variable in ("WINJ_BLS", "WP_BLS") else dict(
+                    ) if variable == "IDPI" else contornos_agua if contornos_agua is not None else dict(
                         coloring="heatmap", showlines=False, showlabels=False
                     )),
-                    line=dict(width=0.7 if variable in ("IDPI", "WINJ_BLS", "WP_BLS") else 0),
+                    line=(dict(width=.8, color="#3760A7") if contorno_wc
+                          else dict(width=0.7 if variable in ("IDPI", "WINJ_BLS", "WP_BLS") else 0)),
                     colorbar=dict(
                         title=f"{nombre_variable} {unidad}"
                     ),
@@ -6970,6 +7113,8 @@ def mapa_burbujas(
                 )
             )
         
+
+        dibujar_trayectorias_pozos(fig_heat, mapa_grid)
 
         # Contorno encima
         if not contorno_plot.empty:
@@ -7041,6 +7186,11 @@ def mapa_burbujas(
             "Ventana Qo6: %{customdata[16]|%m/%Y} a %{customdata[17]|%m/%Y}<br>"
         ) if variable == "IDPI" else ""
 
+        columnas_hover_wc = ["FUENTE_WC_GRID", "FECHA_WC_GRID_TXT"] if variable == "ULTIMO_WC" else []
+        texto_hover_wc = (
+            "<b>Fuente:</b> %{customdata[3]} %{customdata[4]}<br>" if columnas_hover_wc else ""
+        )
+
         # Pozos usados para interpolar, respetando los estados activados en
         # la sección Filtros y conservando sus colores de identificación.
         grupos_grid = []
@@ -7062,9 +7212,9 @@ def mapa_burbujas(
                 mode="markers+text",
                 text=datos_estado_grid["POZO"] if mostrar_nombres else None,
                 textposition="top center",
-                textfont=dict(size=10, color="black", family="Arial"),
+                textfont=dict(size=10, color=color_nombre_pozo, family="Arial"),
                 marker=dict(
-                    size=8,
+                    size=(4 if variable == "ULTIMO_WC" else 6) if es_modulo_mapas else (5 if variable == "ULTIMO_WC" else 8),
                     color=datos_estado_grid["IDPI"] if variable == "IDPI" else color_grid,
                     colorscale="RdYlGn" if variable == "IDPI" else None,
                     cmin=0 if variable == "IDPI" else None,
@@ -7072,12 +7222,12 @@ def mapa_burbujas(
                     line=dict(color="black", width=1.5)
                 ),
                 name=etiqueta_estado_mapa(estado_grid),
-                customdata=datos_estado_grid[["POZO", COL_YAC, "VALOR_KRIGING"] + columnas_hover_idpi],
+                customdata=datos_estado_grid[["POZO", COL_YAC, "VALOR_KRIGING"] + columnas_hover_idpi + columnas_hover_wc],
                 hovertemplate=(
                     "<b>Pozo:</b> %{customdata[0]}<br>"
                     "<b>Yacimiento:</b> %{customdata[1]}<br>"
                     f"<b>{nombre_variable}:</b> %{{customdata[2]:,.2f}} {unidad}<br>"
-                    + texto_hover_idpi + "<extra></extra>"
+                    + texto_hover_idpi + texto_hover_wc + "<extra></extra>"
                 )
             ))
 
@@ -7136,6 +7286,9 @@ def mapa_burbujas(
                 x=1
             )
         )
+
+        if variable == "ULTIMO_WC":
+            fig_heat.update_layout(plot_bgcolor="#EEF1F5")
 
         fig_heat.update_xaxes(
             title_text="UTM X",
@@ -7646,6 +7799,9 @@ def mapa_burbujas(
             mapa_burb[variable] / 1000 > 100, "#00A65A",
             np.where(mapa_burb[variable] / 1000 >= 50, "#FF9800", "#E53935")
         ) if mostrar_rangos_np_60m else color_burbuja
+        colores_borde = colores_operando(mapa_burb, colores_np_60m)
+        if destacar_operando and variable == "WINJ_BLS":
+            inyectores_pendientes = quitar_inyectores_con_burbuja(inyectores_pendientes, mapa_burb)
 
         if not mapa_burb.empty:
 
@@ -7663,10 +7819,12 @@ def mapa_burbujas(
                 marker=dict(
                     size=mapa_burb["SIZE"],
                     sizemode="diameter",
-                    color=colores_np_60m,
-                    opacity=0.65 if mostrar_rangos_np_60m else 0.35,
+                    color=(np.where(colores_borde == morado_operando, relleno_iny_operando, colores_borde)
+                           if destacar_operando and variable == "WINJ_BLS" and terminaciones_iny
+                           else colores_np_60m if mostrar_rangos_np_60m else colores_borde),
+                    opacity=opacidad_burbujas(colores_borde, 0.65 if mostrar_rangos_np_60m else 0.35),
                     line=dict(
-                        color=colores_np_60m,
+                        color=colores_borde,
                         width=1.5
                     )
                 ),
@@ -7711,7 +7869,13 @@ def mapa_burbujas(
 
             if max_iny > 0:
 
-                mapa_iny["SIZE_INY"] = 18 + (mapa_iny["WINJ_BLS"] / max_iny) * 80
+                mapa_iny["SIZE_INY"] = 18 + (mapa_iny["WINJ_BLS"] / max_iny) * 50
+                relleno_iny, borde_iny = "rgba(0, 120, 255, 0.20)", "blue"
+                if terminaciones_iny:
+                    activos = normalizar_clave_texto(mapa_iny[COL_POZO]).isin(terminaciones_iny)
+                    relleno_iny = np.where(activos, relleno_iny_operando, relleno_iny)
+                    borde_iny = np.where(activos, morado_operando, borde_iny)
+                    inyectores_pendientes = quitar_inyectores_con_burbuja(inyectores_pendientes, mapa_iny)
 
                 fig.add_trace(go.Scatter(
                     x=mapa_iny[x_col],
@@ -7731,9 +7895,9 @@ def mapa_burbujas(
                     marker=dict(
                         size=mapa_iny["SIZE_INY"],
                         sizemode="diameter",
-                        color="rgba(0, 120, 255, 0.20)",
+                        color=relleno_iny,
                         line=dict(
-                            color="blue",
+                            color=borde_iny,
                             width=1
                         )
                     ),
@@ -7794,22 +7958,22 @@ def mapa_burbujas(
             showlegend=True
         ))
 
-    if mostrar_inyectores_operando and not inyectores_operando_mapa.empty:
+    if (destacar_operando or mostrar_inyectores_operando) and not inyectores_pendientes.empty:
         fig.add_trace(go.Scatter(
-            x=inyectores_operando_mapa[x_col],
-            y=inyectores_operando_mapa[y_col],
+            x=inyectores_pendientes[x_col],
+            y=inyectores_pendientes[y_col],
             mode="markers",
             marker=dict(
-                size=10 if (ver_campanas_global and not ver_rma_global) else 26,
-                symbol="diamond" if (ver_campanas_global and not ver_rma_global) else "circle-open",
-                color="#800080",
+                size=tamanos_inyectores_operando(inyectores_pendientes) if destacar_operando else (10 if ver_campanas_global and not ver_rma_global else 26),
+                symbol="circle" if destacar_operando else ("diamond" if ver_campanas_global and not ver_rma_global else "circle-open"),
+                color=relleno_iny_operando if destacar_operando else "#800080",
                 line=dict(
-                    color="#0B1F33" if (ver_campanas_global and not ver_rma_global) else "#800080",
-                    width=1.5 if (ver_campanas_global and not ver_rma_global) else 4
+                    color=morado_operando if destacar_operando else ("#0B1F33" if ver_campanas_global and not ver_rma_global else "#800080"),
+                    width=1.5 if destacar_operando or (ver_campanas_global and not ver_rma_global) else 4
                 )
             ),
             name="Inyectores operando",
-            customdata=inyectores_operando_mapa[["POZO", COL_YAC, "Operando", "VI_BLS"]],
+            customdata=inyectores_pendientes[["POZO", COL_YAC, "Operando", "VI_BLS"]],
             hovertemplate=
                 "<b>Inyector operando:</b> %{customdata[0]}<br>" +
                 "<b>Yacimiento:</b> %{customdata[1]}<br>" +
@@ -7950,7 +8114,7 @@ def mapa_burbujas(
                 mode="markers",
                 name=sap,
                 marker=dict(
-                    size=8,
+                    size=6 if es_modulo_mapas else 8,
                     color=color,
                     line=dict(color="black", width=1)
                 ),
@@ -7967,14 +8131,15 @@ def mapa_burbujas(
 
             if mostrar_nombres:
 
-                fig.add_trace(go.Scatter(
+                traza_nombres = go.Scattergl if es_modulo_mapas else go.Scatter
+                fig.add_trace(traza_nombres(
                     x=tmp[x_col],
                     y=tmp[y_col],
                     mode="text",
                     text=tmp["POZO"],
                     textposition=tmp["POSICION_NOMBRE"],
                     textfont=dict(
-                        color="black",
+                        color=color_nombre_pozo,
                         size=10,
                         family="Arial"
                     ),
@@ -8002,7 +8167,7 @@ def mapa_burbujas(
                 mode="markers",
                 name=etiqueta_estado_mapa(estado),
                 marker=dict(
-                    size=8 if ver_todos_campo else 7,
+                    size=5 if es_modulo_mapas else 7,
                     color=color,
                     line=dict(color="black", width=1)
                 ),
@@ -8019,14 +8184,15 @@ def mapa_burbujas(
 
             if mostrar_nombres:
 
-                fig.add_trace(go.Scatter(
+                traza_nombres = go.Scattergl if es_modulo_mapas else go.Scatter
+                fig.add_trace(traza_nombres(
                     x=tmp[x_col],
                     y=tmp[y_col],
                     mode="text",
                     text=tmp["POZO"],
                     textposition=tmp["POSICION_NOMBRE"],
                     textfont=dict(
-                        color="black",
+                        color=color_nombre_pozo,
                         size=10 if ver_todos_campo else 12,
                         family="Arial"
                     ),
@@ -15827,11 +15993,12 @@ def analisis_rga_yacimiento():
             key=f"rga_analisis_fechas_{clave_yac}_{clave_poblacion}"
         )
     with col_escala:
-        escala_log = st.checkbox(
-            "Escala logarítmica",
+        escala_cartesiana = st.checkbox(
+            "Escala cartesiana",
             value=False,
-            key="rga_analisis_escala_log"
+            key="rga_analisis_escala_cartesiana",
         )
+        escala_log = not escala_cartesiana
         mostrar_yacimiento = st.checkbox(
             "Curva del yacimiento",
             value=True,
@@ -15893,7 +16060,7 @@ def analisis_rga_yacimiento():
     k4.metric("RGA más reciente del yacimiento", f"{rga_actual_yac:,.0f} pc/bl")
 
     fig = go.Figure()
-    paleta = px.colors.qualitative.Alphabet + px.colors.qualitative.Dark24
+    grises = ["#9CA3AF", "#727985", "#B8BDC5", "#535B65"]
     for idx, pozo in enumerate(pozos_sel):
         serie = rga_fil[rga_fil[COL_POZO] == pozo].sort_values(COL_FECHA)
         if serie.empty:
@@ -15903,7 +16070,7 @@ def analisis_rga_yacimiento():
             y=serie[COL_RGA],
             mode="lines+markers",
             name=str(pozo),
-            line=dict(width=1.5, color=paleta[idx % len(paleta)]),
+            line=dict(width=1, color=grises[idx % len(grises)]), opacity=.55, legendrank=100,
             marker=dict(size=3),
             customdata=serie[[COL_QO, COL_QG_PCD]],
             hovertemplate=(
@@ -15915,50 +16082,59 @@ def analisis_rga_yacimiento():
             )
         ))
 
-    fig.add_trace(go.Scatter(
-        x=percentiles[COL_FECHA],
-        y=percentiles["P90"],
-        mode="lines",
-        name="P90 (curva baja)",
-        line=dict(width=2.5, color="#16A34A", dash="dot"),
-        customdata=percentiles[["MUESTRA"]],
-        hovertemplate="Fecha: %{x|%d/%m/%Y}<br>P90: %{y:,.2f} pc/bl<br>Muestra: %{customdata[0]} pozos<extra></extra>"
-    ))
-    fig.add_trace(go.Scatter(
-        x=percentiles[COL_FECHA],
-        y=percentiles["P10"],
-        mode="lines",
-        name="P10 (curva alta)",
-        line=dict(width=2.5, color="#DC2626", dash="dot"),
-        fill="tonexty",
-        fillcolor="rgba(100,116,139,0.12)",
-        customdata=percentiles[["MUESTRA"]],
-        hovertemplate="Fecha: %{x|%d/%m/%Y}<br>P10: %{y:,.2f} pc/bl<br>Muestra: %{customdata[0]} pozos<extra></extra>"
-    ))
-    fig.add_trace(go.Scatter(
-        x=percentiles[COL_FECHA],
-        y=percentiles["P50"],
-        mode="lines",
-        name="P50 (mediana)",
-        line=dict(width=3.5, color="#F59E0B"),
-        customdata=percentiles[["MUESTRA"]],
-        hovertemplate="Fecha: %{x|%d/%m/%Y}<br>P50: %{y:,.2f} pc/bl<br>Muestra: %{customdata[0]} pozos<extra></extra>"
-    ))
-
     if mostrar_yacimiento:
-        fig.add_trace(go.Scatter(
+        fig.add_trace(go.Scattergl(
             x=rga_campo[COL_FECHA],
             y=rga_campo["RGA_YACIMIENTO"],
             mode="lines",
             name=f"{yac_sel} ponderada",
-            line=dict(width=4, color="#111827", dash="dash"),
+            line=dict(width=3, color="#111827", dash="dash"), legendrank=13,
             hovertemplate="Fecha: %{x|%d/%m/%Y}<br>RGA yacimiento: %{y:,.2f} pc/bl<extra></extra>"
         ))
+
+    colores_percentiles = {"P10": "#C91D2E", "P50": "#39FF14", "P90": "#1742C4"}
+    nombres_percentiles = {"P10": "curva alta", "P50": "mediana", "P90": "curva baja"}
+    ultimos_percentiles = {}
+    for nombre in ("P90", "P10", "P50"):
+        serie = percentiles[nombre]
+        visible = serie.where(serie.gt(0)) if escala_log else serie
+        valido = np.isfinite(visible)
+        if valido.any():
+            ultimo = percentiles.loc[valido].iloc[-1]
+            ultimos_percentiles[nombre] = f"{ultimo[nombre]:,.2f} pc/bl \u00b7 {ultimo[COL_FECHA]:%d/%m/%Y}"
+        fig.add_trace(go.Scattergl(
+            x=percentiles[COL_FECHA], y=visible,
+            mode="lines+markers" if valido.sum() == 1 else "lines",
+            name=f"{nombre} ({nombres_percentiles[nombre]})",
+            line=dict(width=4 if nombre == "P50" else 3, color=colores_percentiles[nombre],
+                      dash="dot" if nombre == "P50" else "solid"),
+            marker=dict(size=7),
+            legendrank={"P10": 10, "P50": 11, "P90": 12}[nombre],
+            fill="tonexty" if nombre == "P10" else None,
+            fillcolor="rgba(100,116,139,0.10)",
+            customdata=percentiles[["MUESTRA"]],
+            hovertemplate=("Fecha: %{x|%d/%m/%Y}<br>" + nombre +
+                           ": %{y:,.2f} pc/bl<br>Muestra: %{customdata[0]} pozos<extra></extra>"),
+        ))
+
+    if ultimos_percentiles:
+        resumen = "<br>".join(
+            f"<span style='color:{colores_percentiles[nombre]}'><b>{nombre}</b></span>"
+            f" &nbsp; {ultimos_percentiles.get(nombre, 'Sin dato visible')}"
+            for nombre in ("P10", "P50", "P90")
+        )
+        fig.add_annotation(
+            x=.025, y=.97, xref="paper", yref="paper", xanchor="left", yanchor="top",
+            text="<b>RGA \u00b7 \u00faltimo punto</b><br>" + resumen, align="left", showarrow=False,
+            bgcolor="rgba(255,255,255,.95)", bordercolor="#A0AEC0", borderwidth=1, borderpad=9,
+            font=dict(size=12, color="#15263B"),
+        )
 
     fig.update_layout(
         title=f"<b>Comportamiento histórico de RGA · {yac_sel}</b>",
         template="plotly_white",
         height=680,
+        editrevision=f"rga:{clave_yac}:{clave_poblacion}",
         hovermode="closest",
         margin=dict(l=30, r=30, t=70, b=40),
         legend=dict(
@@ -15978,6 +16154,12 @@ def analisis_rga_yacimiento():
         showgrid=True,
         gridcolor="#E5E7EB"
     )
+    for referencia in (100, 1000, 10000):
+        fig.add_hline(
+            y=referencia, layer="above", line=dict(color="#C45100", width=2.5, dash="dash"),
+            label=dict(text=f"{referencia:,}", textposition="end", yanchor="bottom",
+                       padding=4, font=dict(size=13, color="#A84000")),
+        )
     st.caption(
         "P10 = percentil 90 (escenario alto), P50 = mediana y P90 = percentil 10 (escenario bajo). "
         "Las curvas se recalculan con los pozos, fechas y población visibles."
@@ -15985,7 +16167,8 @@ def analisis_rga_yacimiento():
     st.plotly_chart(
         fig,
         use_container_width=True,
-        key=f"grafico_rga_yacimiento_{clave_yac}_{clave_poblacion}"
+        key=f"grafico_rga_yacimiento_{clave_yac}_{clave_poblacion}",
+        config={"displaylogo": False, "editable": False, "edits": {"annotationPosition": True}},
     )
 
     resumen = (
@@ -16046,7 +16229,7 @@ def analisis_rga_yacimiento():
 import navegacion as _navegacion
 
 # Actualiza tambien las sesiones abiertas que conservaron el menu anterior.
-if getattr(_navegacion, "VERSION_MENU", 0) != 2:
+if getattr(_navegacion, "VERSION_MENU", 0) != 5:
     importlib.invalidate_caches()
     _navegacion = importlib.reload(_navegacion)
 
@@ -16054,7 +16237,7 @@ vista = _navegacion.renderizar_menu()
 
 if vista in ["Pronóstico", "Type Curve"]:
     def seleccionar_submodulo_pronostico():
-        st.session_state["vista_principal"] = st.session_state["pronostico_submodulo"]
+        _navegacion.seleccionar_modulo(st.session_state["pronostico_submodulo"])
 
     st.session_state["pronostico_submodulo"] = vista
     st.radio(
@@ -17335,13 +17518,13 @@ elif vista == "Comparativa por pozo":
     pozos_sel_comp = st.multiselect(
     "Selecciona pozos para comparar",
     pozos_comp,
-    default=[pozos_comp[0]] if pozos_comp else []
+    default=pozos_comp[:1], key="comparativa_pozos", bind="query-params",
     )
 
     modo_comparacion = st.radio(
         "Modo de comparación",
         ["Fecha real", "Normalizado a tiempo 0"],
-        horizontal=True
+        horizontal=True, key="comparativa_modo", bind="query-params",
     )
 
     normalizar_tiempo = (
@@ -17351,7 +17534,7 @@ elif vista == "Comparativa por pozo":
     modo_escala = st.radio(
     "Escala de gráficos",
     ["Lineal", "Semilog"],
-    horizontal=True
+    horizontal=True, key="comparativa_escala", bind="query-params",
     )
 
     usar_semilog = modo_escala == "Semilog"
@@ -17359,7 +17542,7 @@ elif vista == "Comparativa por pozo":
     mostrar_salinidad_comp = st.checkbox(
         "Mostrar salinidad",
         value=False,
-        key="comparativa_mostrar_salinidad"
+        key="comparativa_mostrar_salinidad", bind="query-params"
     )
 
     if pozos_sel_comp:
@@ -17856,7 +18039,7 @@ elif vista == "Comparativa por pozo":
                             x=x_values[0], y=y_values[0],
                             text=f"<b>{pozo}</b><br>{y_values[0]:,.2f} kg/cm\u00b2 \u00b7 {primera_fecha}",
                             showarrow=True, arrowhead=0, arrowcolor=color, arrowwidth=1,
-                            ax=24, ay=-26 - 20 * ((len(puntos_regresion_global) - 1) % 3),
+                            ax=24, ay=-26 - 20 * ((len(puntos_regresion_global) - 1) % 3), axref="pixel", ayref="pixel",
                             xanchor="left", align="left", bgcolor="rgba(255,255,255,0.92)",
                             bordercolor=color, borderpad=3, font=dict(size=11, color="#111827"),
                         )
@@ -17939,7 +18122,13 @@ elif vista == "Comparativa por pozo":
                     if not normalizar_tiempo:
                         fig_pres.update_xaxes(range=list(rango_fechas_comp))
 
-                    st.plotly_chart(fig_pres, use_container_width=True)
+                    fig_pres.update_layout(
+                        editrevision=f"{normalizar_tiempo}:{tuple(pozos_sel_comp)}"
+                    )
+                    st.plotly_chart(
+                        fig_pres, width="stretch", key="comparativa_grafico_presion",
+                        config={"editable": False, "edits": {"annotationPosition": False, "annotationTail": True}},
+                    )
                 else:
                     st.info("No hay datos de presión para los pozos seleccionados.")
             else:
@@ -18261,6 +18450,14 @@ elif vista == "RMA 2011-2020":
     analisis_rma()
 elif vista == "Producción Campo":
     produccion_total_campo()
+elif vista == "Agua Lab":
+    from agua_lab_dashboard import mostrar_seguimiento
+    coord_agua_lab = load_coord()
+    mostrar_seguimiento(
+        load_muestreos_agua(), coord_agua_lab, load_estado_pozos(por_yacimiento=True),
+        preparar_inyectores_operando_mapa(coord_agua_lab, "X", "Y"),
+        load_prod_calc()[[COL_POZO, COL_YAC, COL_FECHA, COL_QO, COL_NP]],
+    )
 elif vista == "Waterflood":
     from waterflood_dashboard import show as show_waterflood
     show_waterflood(load_data(conservar_nulos=True), load_coord(),
@@ -18298,6 +18495,34 @@ elif vista == "RGA por yacimiento":
 
 #st.caption("Desarrollado en Python + Streamlit.")
 
+
+elif vista == "Fracturamiento":
+    import fracturamiento as _frac
+    if getattr(_frac, "VERSION_FRAC", 0) != 12:
+        _frac = importlib.reload(_frac)
+
+    frac_db = Path(ruta_db).resolve()
+    frac_excel = frac_db.with_name("Base.xlsx")
+    frac_stat = frac_db.stat()
+    frac_version = (str(frac_db), frac_stat.st_mtime_ns, frac_stat.st_size)
+    try:
+        frac_raw, frac_source = _frac.cargar_frac(
+            str(frac_db), frac_version, str(frac_excel),
+            frac_excel.stat().st_mtime_ns if frac_excel.exists() else None,
+        )
+        if frac_raw.empty:
+            st.info("No hay registros en Frac. Agrega la tabla a prodcoord.db o la hoja a Base.xlsx.")
+        else:
+            frac_events, frac_rows, frac_history, frac_ambiguous = _frac.analizar(
+                frac_version, frac_raw,
+                lambda: load_data(cache_version=frac_version, conservar_nulos=True),
+                calcular_columnas_produccion,
+            )
+            frac_boundary, _ = load_contorno_asignacion()
+            _frac.mostrar(frac_events, frac_rows, frac_history, frac_ambiguous,
+                          load_coord(), frac_boundary, frac_source, comparative_plot)
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        st.error(f"No se pudo cargar Fracturamiento: {exc}")
 
 elif vista == "Screening Pozos":
     import screening_pozos as _screening

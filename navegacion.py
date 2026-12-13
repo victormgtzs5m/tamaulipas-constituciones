@@ -2,7 +2,7 @@
 import streamlit as st
 from streamlit.components.v2 import component
 
-VERSION_MENU = 2
+VERSION_MENU = 5
 
 GRUPOS = [
     ("Producci\u00f3n por pozo", ["Producci\u00f3n por pozo"]),
@@ -17,7 +17,7 @@ GRUPOS = [
     ("Inyecci\u00f3n", ["Inyecci\u00f3n"]),
     ("Reservas", ["Reservas"]),
     ("Pron\u00f3stico", ["Pron\u00f3stico", "Type Curve"]),
-    ("An\u00e1lisis", ["RGA por yacimiento", "Screening Pozos", "Waterflood"]),
+    ("An\u00e1lisis", ["RGA por yacimiento", "Screening Pozos", "Waterflood", "Fracturamiento", "Agua Lab"]),
 ]
 
 CSS = """
@@ -183,9 +183,15 @@ export default function(component) {
 _menu = component("menu_principal_lavalamp", html='<div class="nav-root"></div>', css=CSS, js=JS)
 
 
+def seleccionar_modulo(modulo):
+    st.session_state["vista_principal"] = modulo
+    if st.query_params.get("modulo") != modulo:
+        st.query_params["modulo"] = modulo
+
+
 def renderizar_menu():
     opciones = [opcion for _, grupo in GRUPOS for opcion in grupo]
-    actual = st.session_state.get("vista_principal", opciones[0])
+    actual = st.session_state.get("vista_principal", st.query_params.get("modulo"))
     if actual not in opciones:
         actual = opciones[0]
     resultado = _menu(
@@ -193,7 +199,7 @@ def renderizar_menu():
         on_selected_change=lambda: None,
     )
     if resultado.selected in opciones and resultado.selected != actual:
-        st.session_state["vista_principal"] = resultado.selected
+        seleccionar_modulo(resultado.selected)
         st.rerun()
-    st.session_state["vista_principal"] = actual
+    seleccionar_modulo(actual)
     return actual
