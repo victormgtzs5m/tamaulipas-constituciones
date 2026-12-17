@@ -938,6 +938,13 @@ def completar_fechas_pozo(df_pozo: pd.DataFrame) -> pd.DataFrame:
 # =========================================================
 # CARGA BASE Y CÁLCULOS DINÁMICOS
 # =========================================================
+def calcular_gasto_inyeccion(df: pd.DataFrame) -> pd.Series:
+    dias = df[COL_DIAS].replace(0, np.nan)
+    sin_dias_con_inyeccion = dias.isna() & df[COL_INY_BBL].gt(0)
+    dias = dias.mask(sin_dias_con_inyeccion, df[COL_FECHA].dt.days_in_month)
+    return df[COL_INY_BBL] / dias
+
+
 def calcular_columnas_produccion(df: pd.DataFrame) -> pd.DataFrame:
     """
     Calcula conversiones, gastos, acumuladas, RGA y %Agua.
@@ -956,7 +963,7 @@ def calcular_columnas_produccion(df: pd.DataFrame) -> pd.DataFrame:
     # Gastos promedio diarios
     dias_validos = df[COL_DIAS].replace(0, np.nan)
     df[COL_QO] = df[COL_ACEITE_BBL] / dias_validos
-    df[COL_QIN] = df[COL_INY_BBL] / dias_validos
+    df[COL_QIN] = calcular_gasto_inyeccion(df)
     df[COL_QW] = df[COL_AGUA_BBL] / dias_validos
     df[COL_QG_PCD] = df[COL_GAS_PC] / dias_validos
     df[COL_QG] = df[COL_QG_PCD] / 1000.0
@@ -1147,8 +1154,7 @@ def preparar_inyeccion_por_yacimiento(df_pozo_raw: pd.DataFrame) -> pd.DataFrame
         return pd.DataFrame(columns=columnas_salida)
 
     df_iny[COL_INY_BBL] = df_iny[COL_INY] * M3_A_BBL
-    dias_validos = df_iny[COL_DIAS].replace(0, np.nan)
-    df_iny[COL_QIN] = (df_iny[COL_INY_BBL] / dias_validos).replace([np.inf, -np.inf], np.nan).fillna(0)
+    df_iny[COL_QIN] = calcular_gasto_inyeccion(df_iny).replace([np.inf, -np.inf], np.nan).fillna(0)
 
     df_iny_yac = (
         df_iny
@@ -4175,8 +4181,12 @@ def mapa_burbujas(
             return pd.DataFrame()
 
         if tipo_localizaciones == "196":
-            # Las 196 localizaciones son una capa global: deben mostrarse
-            # completas, independientemente del yacimiento elegido en el mapa.
+            if es_modulo_mapas and not ver_todos_campo:
+                loc = loc.loc[
+                    loc["YACIMIENTO"].astype(str).str.strip().str.upper()
+                    == str(yac_mapa).strip().upper()
+                ]
+
             col_196 = (
                 loc["COLUMNA 1"]
                 .dropna()
