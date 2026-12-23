@@ -125,6 +125,8 @@ def aplicar_grafico(fig, mapa=False):
             if getattr(traza, "textfont", None):
                 traza.textfont.update(color="#1E293B", family="Arial")
             continue
+        if traza.meta == "medicion_qps":
+            continue
         color = _color_curva(traza)
         if "lines" in (traza.mode or ""):
             traza.line.update(color=color)

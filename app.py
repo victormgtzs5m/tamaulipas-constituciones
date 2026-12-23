@@ -2193,7 +2193,7 @@ def load_muestreos_agua(cache_version=20261013) -> pd.DataFrame:
     return datos.sort_values(["POZO", "TERMINACION", "FECHA MUESTREO"]).reset_index(drop=True)
 
 @st.cache_data(ttl=CACHE_TTL_ARCHIVOS_DINAMICOS, show_spinner=False)
-def load_seguimiento_actividades(cache_version=2) -> pd.DataFrame:
+def load_seguimiento_actividades(cache_version=2, preferir_local=False, historial_completo=False) -> pd.DataFrame:
     cols_req = ["TERMINACION", "POZO", "FECHA", "ACTIVIDAD"]
 
     def clave_columna(col):
@@ -2203,10 +2203,12 @@ def load_seguimiento_actividades(cache_version=2) -> pd.DataFrame:
         texto = re.sub(r"[^A-Z0-9]+", " ", texto)
         return re.sub(r"\s+", " ", texto).strip()
 
+    local = Path(__file__).resolve().with_name("Seguimiento.xlsx")
+    origen = local if preferir_local and local.is_file() else URL_SEGUIMIENTO
     try:
-        seguimiento = pd.read_excel(URL_SEGUIMIENTO)
+        seguimiento = pd.read_excel(origen)
     except Exception as exc:
-        st.warning(f"No se pudo cargar Seguimiento.xlsx desde GitHub: {exc}")
+        st.warning(f"No se pudo cargar Seguimiento.xlsx: {exc}")
         return pd.DataFrame(columns=cols_req)
 
     seguimiento = seguimiento.loc[:, ~seguimiento.columns.astype(str).str.startswith("Unnamed")]
@@ -2257,6 +2259,15 @@ def load_seguimiento_actividades(cache_version=2) -> pd.DataFrame:
     if "YACIMIENTO" not in seguimiento.columns:
         seguimiento["YACIMIENTO"] = ""
 
+    if historial_completo:
+        observacion = next((
+            columnas_por_clave[c] for c in ("OBSERVACION", "OBSERVACIONES") if c in columnas_por_clave
+        ), None)
+        if observacion:
+            base = seguimiento["ACTIVIDAD"].fillna("").astype(str).str.strip()
+            nota = seguimiento[observacion].fillna("").astype(str).str.strip()
+            seguimiento["ACTIVIDAD"] = base + ((" · " + nota).where(base.ne(""), nota)).where(nota.ne(""), "")
+
     seguimiento = seguimiento[["TERMINACION", "POZO", "YACIMIENTO", "FECHA", "ACTIVIDAD"]].copy()
     seguimiento["TERMINACION"] = seguimiento["TERMINACION"].astype(str).str.strip()
     seguimiento["POZO"] = seguimiento["POZO"].astype(str).str.strip()
@@ -2270,6 +2281,9 @@ def load_seguimiento_actividades(cache_version=2) -> pd.DataFrame:
         & ~seguimiento["POZO"].str.upper().isin(["", "NAN", "NONE"])
         & ~seguimiento["ACTIVIDAD"].str.upper().isin(["", "NAN", "NONE"])
     ].copy()
+
+    if historial_completo:
+        return seguimiento.sort_values(["TERMINACION", "FECHA", "ACTIVIDAD"]).reset_index(drop=True)
 
     actividad_norm = (
         seguimiento["ACTIVIDAD"]
@@ -3490,6 +3504,103 @@ def preparar_radios_evaluacion_cache(db_version, version_radios=7):
     return _radios_eval.leer_evaluaciones(ruta_db)
 
 
+def mostrar_estilo_panel_mapas():
+    st.markdown(
+        """
+        <div class="map-filter-panel-marker"></div>
+        <style>
+        div[data-testid="column"]:has(.map-filter-panel-marker),
+        div[data-testid="stColumn"]:has(.map-filter-panel-marker) {
+            background: linear-gradient(180deg, #2F363D 0%, #252B31 100%);
+            border: 1px solid #1F252B;
+            border-radius: 8px;
+            padding: 12px 12px 18px 12px;
+            box-shadow: 0 10px 26px rgba(15, 23, 42, 0.22);
+        }
+        div[data-testid="column"]:has(.map-filter-panel-marker) .map-panel-title,
+        div[data-testid="stColumn"]:has(.map-filter-panel-marker) .map-panel-title {
+            background: #20262D;
+            border: 1px solid #111827;
+            border-radius: 6px;
+            color: #E5E7EB;
+            font-size: 15px;
+            font-weight: 800;
+            letter-spacing: .2px;
+            padding: 8px 10px;
+            margin-bottom: 10px;
+        }
+        div[data-testid="column"]:has(.map-filter-panel-marker) .map-panel-section,
+        div[data-testid="stColumn"]:has(.map-filter-panel-marker) .map-panel-section {
+            color: #AEB7C2;
+            font-size: 10px;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: .65px;
+            margin: 14px 0 6px 0;
+        }
+        div[data-testid="column"]:has(.map-filter-panel-marker) label,
+        div[data-testid="column"]:has(.map-filter-panel-marker) p,
+        div[data-testid="column"]:has(.map-filter-panel-marker) span,
+        div[data-testid="stColumn"]:has(.map-filter-panel-marker) label,
+        div[data-testid="stColumn"]:has(.map-filter-panel-marker) p,
+        div[data-testid="stColumn"]:has(.map-filter-panel-marker) span {
+            color: #DDE4EC !important;
+            font-family: "Segoe UI", Arial, sans-serif;
+            font-size: 12px;
+        }
+        div[data-testid="column"]:has(.map-filter-panel-marker) div[data-testid="stCheckbox"],
+        div[data-testid="column"]:has(.map-filter-panel-marker) div[data-testid="stRadio"],
+        div[data-testid="stColumn"]:has(.map-filter-panel-marker) div[data-testid="stCheckbox"],
+        div[data-testid="stColumn"]:has(.map-filter-panel-marker) div[data-testid="stRadio"] {
+            margin-top: -3px;
+            margin-bottom: -4px;
+        }
+        div[data-testid="column"]:has(.map-filter-panel-marker) div[data-testid="stSelectbox"] label,
+        div[data-testid="column"]:has(.map-filter-panel-marker) div[data-testid="stDateInput"] label,
+        div[data-testid="column"]:has(.map-filter-panel-marker) div[data-testid="stRadio"] label,
+        div[data-testid="stColumn"]:has(.map-filter-panel-marker) div[data-testid="stSelectbox"] label,
+        div[data-testid="stColumn"]:has(.map-filter-panel-marker) div[data-testid="stDateInput"] label,
+        div[data-testid="stColumn"]:has(.map-filter-panel-marker) div[data-testid="stRadio"] label {
+            color: #F3F4F6 !important;
+            font-weight: 700;
+        }
+        div[data-testid="column"]:has(.map-filter-panel-marker) div[data-baseweb="select"] > div,
+        div[data-testid="stColumn"]:has(.map-filter-panel-marker) div[data-baseweb="select"] > div {
+            background-color: #1F252B !important;
+            border-color: #4B5563 !important;
+            border-radius: 6px;
+        }
+        div[data-testid="column"]:has(.map-filter-panel-marker) div[data-baseweb="select"] span,
+        div[data-testid="stColumn"]:has(.map-filter-panel-marker) div[data-baseweb="select"] span,
+        div[data-testid="column"]:has(.map-filter-panel-marker) div[data-baseweb="select"] div,
+        div[data-testid="stColumn"]:has(.map-filter-panel-marker) div[data-baseweb="select"] div,
+        div[data-testid="column"]:has(.map-filter-panel-marker) div[data-baseweb="select"] input,
+        div[data-testid="stColumn"]:has(.map-filter-panel-marker) div[data-baseweb="select"] input {
+            color: #F9FAFB !important;
+        }
+        div[data-testid="column"]:has(.map-filter-panel-marker) div[data-baseweb="select"] svg,
+        div[data-testid="stColumn"]:has(.map-filter-panel-marker) div[data-baseweb="select"] svg {
+            color: #F9FAFB !important;
+            fill: #F9FAFB !important;
+        }
+        div[data-testid="column"]:has(.map-filter-panel-marker) div[data-baseweb="input"] > div,
+        div[data-testid="stColumn"]:has(.map-filter-panel-marker) div[data-baseweb="input"] > div {
+            background-color: #FFFFFF;
+            border-color: #4B5563;
+            border-radius: 6px;
+        }
+        div[data-testid="column"]:has(.map-filter-panel-marker) hr,
+        div[data-testid="stColumn"]:has(.map-filter-panel-marker) hr {
+            border-color: #46505A;
+            margin: 12px 0;
+        }
+        </style>
+        <div class="map-panel-title">Mapa</div>
+        """,
+        unsafe_allow_html=True
+    )
+
+
 def mapa_burbujas(
     df_base: pd.DataFrame,
     df_coord: pd.DataFrame,
@@ -3802,100 +3913,7 @@ def mapa_burbujas(
 
         if not modulo_animado:
             with panel_filtros_mapa:
-                st.markdown(
-                    """
-                    <div class="map-filter-panel-marker"></div>
-                    <style>
-                    div[data-testid="column"]:has(.map-filter-panel-marker),
-                    div[data-testid="stColumn"]:has(.map-filter-panel-marker) {
-                        background: linear-gradient(180deg, #2F363D 0%, #252B31 100%);
-                        border: 1px solid #1F252B;
-                        border-radius: 8px;
-                        padding: 12px 12px 18px 12px;
-                        box-shadow: 0 10px 26px rgba(15, 23, 42, 0.22);
-                    }
-                    div[data-testid="column"]:has(.map-filter-panel-marker) .map-panel-title,
-                    div[data-testid="stColumn"]:has(.map-filter-panel-marker) .map-panel-title {
-                        background: #20262D;
-                        border: 1px solid #111827;
-                        border-radius: 6px;
-                        color: #E5E7EB;
-                        font-size: 15px;
-                        font-weight: 800;
-                        letter-spacing: .2px;
-                        padding: 8px 10px;
-                        margin-bottom: 10px;
-                    }
-                    div[data-testid="column"]:has(.map-filter-panel-marker) .map-panel-section,
-                    div[data-testid="stColumn"]:has(.map-filter-panel-marker) .map-panel-section {
-                        color: #AEB7C2;
-                        font-size: 10px;
-                        font-weight: 800;
-                        text-transform: uppercase;
-                        letter-spacing: .65px;
-                        margin: 14px 0 6px 0;
-                    }
-                    div[data-testid="column"]:has(.map-filter-panel-marker) label,
-                    div[data-testid="column"]:has(.map-filter-panel-marker) p,
-                    div[data-testid="column"]:has(.map-filter-panel-marker) span,
-                    div[data-testid="stColumn"]:has(.map-filter-panel-marker) label,
-                    div[data-testid="stColumn"]:has(.map-filter-panel-marker) p,
-                    div[data-testid="stColumn"]:has(.map-filter-panel-marker) span {
-                        color: #DDE4EC !important;
-                        font-family: "Segoe UI", Arial, sans-serif;
-                        font-size: 12px;
-                    }
-                    div[data-testid="column"]:has(.map-filter-panel-marker) div[data-testid="stCheckbox"],
-                    div[data-testid="column"]:has(.map-filter-panel-marker) div[data-testid="stRadio"],
-                    div[data-testid="stColumn"]:has(.map-filter-panel-marker) div[data-testid="stCheckbox"],
-                    div[data-testid="stColumn"]:has(.map-filter-panel-marker) div[data-testid="stRadio"] {
-                        margin-top: -3px;
-                        margin-bottom: -4px;
-                    }
-                    div[data-testid="column"]:has(.map-filter-panel-marker) div[data-testid="stSelectbox"] label,
-                    div[data-testid="column"]:has(.map-filter-panel-marker) div[data-testid="stDateInput"] label,
-                    div[data-testid="column"]:has(.map-filter-panel-marker) div[data-testid="stRadio"] label,
-                    div[data-testid="stColumn"]:has(.map-filter-panel-marker) div[data-testid="stSelectbox"] label,
-                    div[data-testid="stColumn"]:has(.map-filter-panel-marker) div[data-testid="stDateInput"] label,
-                    div[data-testid="stColumn"]:has(.map-filter-panel-marker) div[data-testid="stRadio"] label {
-                        color: #F3F4F6 !important;
-                        font-weight: 700;
-                    }
-                    div[data-testid="column"]:has(.map-filter-panel-marker) div[data-baseweb="select"] > div,
-                    div[data-testid="stColumn"]:has(.map-filter-panel-marker) div[data-baseweb="select"] > div {
-                        background-color: #1F252B !important;
-                        border-color: #4B5563 !important;
-                        border-radius: 6px;
-                    }
-                    div[data-testid="column"]:has(.map-filter-panel-marker) div[data-baseweb="select"] span,
-                    div[data-testid="stColumn"]:has(.map-filter-panel-marker) div[data-baseweb="select"] span,
-                    div[data-testid="column"]:has(.map-filter-panel-marker) div[data-baseweb="select"] div,
-                    div[data-testid="stColumn"]:has(.map-filter-panel-marker) div[data-baseweb="select"] div,
-                    div[data-testid="column"]:has(.map-filter-panel-marker) div[data-baseweb="select"] input,
-                    div[data-testid="stColumn"]:has(.map-filter-panel-marker) div[data-baseweb="select"] input {
-                        color: #F9FAFB !important;
-                    }
-                    div[data-testid="column"]:has(.map-filter-panel-marker) div[data-baseweb="select"] svg,
-                    div[data-testid="stColumn"]:has(.map-filter-panel-marker) div[data-baseweb="select"] svg {
-                        color: #F9FAFB !important;
-                        fill: #F9FAFB !important;
-                    }
-                    div[data-testid="column"]:has(.map-filter-panel-marker) div[data-baseweb="input"] > div,
-                    div[data-testid="stColumn"]:has(.map-filter-panel-marker) div[data-baseweb="input"] > div {
-                        background-color: #FFFFFF;
-                        border-color: #4B5563;
-                        border-radius: 6px;
-                    }
-                    div[data-testid="column"]:has(.map-filter-panel-marker) hr,
-                    div[data-testid="stColumn"]:has(.map-filter-panel-marker) hr {
-                        border-color: #46505A;
-                        margin: 12px 0;
-                    }
-                    </style>
-                    <div class="map-panel-title">Mapa</div>
-                    """,
-                    unsafe_allow_html=True
-                )
+                mostrar_estilo_panel_mapas()
    
     else:
         panel_filtros_mapa = None
@@ -4180,7 +4198,14 @@ def mapa_burbujas(
         if loc.empty:
             return pd.DataFrame()
 
-        if tipo_localizaciones == "196":
+        if tipo_localizaciones == "126":
+            if ver_todos_campo:
+                return pd.DataFrame()
+            loc = loc.loc[
+                loc["ANO"].notna()
+                & loc["YACIMIENTO"].str.strip().str.upper().eq(str(yac_mapa).strip().upper())
+            ].copy()
+        elif tipo_localizaciones == "196":
             if es_modulo_mapas and not ver_todos_campo:
                 loc = loc.loc[
                     loc["YACIMIENTO"].astype(str).str.strip().str.upper()
@@ -4435,6 +4460,17 @@ def mapa_burbujas(
                     localizaciones_196_zoom["POZO"].dropna().astype(str).str.strip()
                 )
 
+        filtro_126_activo = es_modulo_mapas and (
+            st.session_state.get(f"filtro_term_loc_126_chk_{modo_mapa}", False)
+            or st.session_state.get(clave_sel_localizaciones) == "126 Localizaciones"
+        )
+        if filtro_126_activo:
+            localizaciones_126_zoom = preparar_localizaciones_burbujas("126")
+            if not localizaciones_126_zoom.empty:
+                pozos_mapa.update(
+                    localizaciones_126_zoom["POZO"].dropna().astype(str).str.strip()
+                )
+
         pozo_zoom = st.selectbox(
             "Zoom a pozo",
             options=["Todos"] + sorted(p for p in pozos_mapa if p),
@@ -4493,8 +4529,8 @@ def mapa_burbujas(
                     "Todos",
                     "Solo Campañas 2011-2020",
                     "315 Localizaciones",
-                    "196 Localizaciones"
-                ],
+                    "196 Localizaciones",
+                ] + (["126 Localizaciones"] if es_modulo_mapas else []),
                 key=f"filtro_term_mapa_{modo_mapa}_{yac_mapa}"
             )
 
@@ -4505,8 +4541,8 @@ def mapa_burbujas(
                 filtro_localizaciones = "315"
                 localizaciones_mapa = preparar_localizaciones_burbujas(filtro_localizaciones)
 
-            elif filtro_term == "196 Localizaciones":
-                filtro_localizaciones = "196"
+            elif filtro_term in ("196 Localizaciones", "126 Localizaciones"):
+                filtro_localizaciones = filtro_term.split()[0]
                 localizaciones_mapa = preparar_localizaciones_burbujas(filtro_localizaciones)
 
     if usar_panel_filtros_mapa:
@@ -4520,6 +4556,7 @@ def mapa_burbujas(
     filtro_solo_perforados_term = False
     mostrar_localizaciones_315 = False
     mostrar_localizaciones_196 = False
+    mostrar_localizaciones_126 = False
     anios_localizaciones_sel = []
     mostrar_inyectores_operando = False
     mostrar_radio_drene = False
@@ -4761,6 +4798,14 @@ def mapa_burbujas(
                     key=f"filtro_term_loc_196_chk_{modo_mapa}"
                 )
 
+                if es_modulo_mapas:
+                    mostrar_localizaciones_126 = st.checkbox(
+                        "126 Localizaciones",
+                        value=False,
+                        key=f"filtro_term_loc_126_chk_{modo_mapa}",
+                        help="Localizaciones con año registrado en el plan de desarrollo."
+                    )
+
                 localizaciones_anios_disponibles = load_localizaciones()
                 if not localizaciones_anios_disponibles.empty and not ver_todos_campo:
                     localizaciones_anios_disponibles = localizaciones_anios_disponibles[
@@ -4962,30 +5007,22 @@ def mapa_burbujas(
         if filtro_solo_perforados_term:
             mapa = mapa[mapa["PERFORADO_TERM"] == "Sí"].copy()
 
-        locs_panel = []
+        capas_localizaciones = []
+        tipos_localizaciones = []
+        for tipo, activo in (
+            ("315", mostrar_localizaciones_315),
+            ("196", mostrar_localizaciones_196),
+            ("126", mostrar_localizaciones_126),
+        ):
+            if activo:
+                localizaciones_capa = preparar_localizaciones_burbujas(tipo)
+                if not localizaciones_capa.empty:
+                    capas_localizaciones.append(localizaciones_capa)
+                    tipos_localizaciones.append(tipo)
 
-        if mostrar_localizaciones_315:
-            loc_315 = preparar_localizaciones_burbujas("315")
-            if not loc_315.empty:
-                locs_panel.append(loc_315)
-
-        if mostrar_localizaciones_196:
-            loc_196 = preparar_localizaciones_burbujas("196")
-            if not loc_196.empty:
-                locs_panel.append(loc_196)
-
-        if locs_panel:
-            filtro_localizaciones = "/".join(
-                [
-                    tipo
-                    for tipo, activo in [
-                        ("315", mostrar_localizaciones_315),
-                        ("196", mostrar_localizaciones_196)
-                    ]
-                    if activo
-                ]
-            )
-            localizaciones_mapa = pd.concat(locs_panel, ignore_index=True)
+        if capas_localizaciones:
+            filtro_localizaciones = "/".join(tipos_localizaciones)
+            localizaciones_mapa = pd.concat(capas_localizaciones, ignore_index=True).drop_duplicates()
 
     if anios_localizaciones_sel:
         localizaciones_por_anio = load_localizaciones()
@@ -9254,7 +9291,8 @@ def mapa_burbujas_rma_modulo(
 
 
 try:
-    df = load_data()
+    revision_db_produccion = Path(ruta_db).stat().st_mtime_ns
+    df = load_data(cache_version=revision_db_produccion)
     df_coord = load_coord()
 except Exception as e:
     st.error(f"No fue posible cargar la base: {e}")
@@ -16239,7 +16277,7 @@ def analisis_rga_yacimiento():
 import navegacion as _navegacion
 
 # Actualiza tambien las sesiones abiertas que conservaron el menu anterior.
-if getattr(_navegacion, "VERSION_MENU", 0) != 5:
+if getattr(_navegacion, "VERSION_MENU", 0) != 6:
     importlib.invalidate_caches()
     _navegacion = importlib.reload(_navegacion)
 
@@ -16261,6 +16299,14 @@ if vista in ["Pronóstico", "Type Curve"]:
 # FILTROS SOLO PARA PRODUCCIÓN POR POZO Y COMPARATIVA
 # =========================================================
 if vista == "Producción por pozo":
+    from html import escape
+
+    import mediciones_qps as _qps
+    revision_qps = Path(_qps.__file__).stat().st_mtime_ns
+    if getattr(_qps, "_REVISION_ARCHIVO_CARGADO", None) != revision_qps:
+        importlib.invalidate_caches()
+        _qps = importlib.reload(_qps)
+        _qps._REVISION_ARCHIVO_CARGADO = revision_qps
     import produccion_estilo as _estilo_prod
     revision_estilo_prod = Path(_estilo_prod.__file__).stat().st_mtime_ns
     if getattr(_estilo_prod, "_REVISION_ARCHIVO_CARGADO", None) != revision_estilo_prod:
@@ -16408,6 +16454,24 @@ if vista == "Producción por pozo":
     first_row = df_prod.iloc[0]
     last_row = df_prod.iloc[-1]
 
+    es_historia_completa = modo_vista_pozo == "Historia completa por pozo"
+    try:
+        mediciones_qps = _qps.cargar_mediciones(ruta_db, revision_db_produccion, df_prod_pozo_fisico)
+    except (OSError, ValueError) as exc:
+        st.warning(f"No se pudieron cargar las mediciones QPS: {exc}")
+        mediciones_qps = pd.DataFrame()
+    if not mediciones_qps.empty:
+        mediciones_qps = _qps.seleccionar_mediciones(
+            mediciones_qps, pozo_sel, None if es_historia_completa else yacimiento_mapa_produccion
+        )
+
+    sistema_qps = "—"
+    if not mediciones_qps.empty:
+        sistemas = mediciones_qps["SIST"].dropna()
+        sistemas = sistemas.loc[sistemas.ne("")]
+        if not sistemas.empty:
+            sistema_qps = sistemas.iloc[-1]
+
     muestreos_agua = load_muestreos_agua()
     if modo_vista_pozo == "Historia completa por pozo":
         clave_pozo_sel = normalizar_clave_texto(pd.Series([pozo_sel])).iloc[0]
@@ -16441,6 +16505,12 @@ if vista == "Producción por pozo":
                 df_muestreos_pozo["FECHA MUESTREO"], errors="coerce"
             ).dropna()
         )
+
+    if not mediciones_qps.empty:
+        tiene_medicion = mediciones_qps[list(_qps.SERIES)].notna().any(axis=1)
+        fechas_qps = mediciones_qps.loc[tiene_medicion, "FECHA"]
+        if not fechas_qps.empty:
+            fechas_rango_pozo.append(fechas_qps + pd.Timedelta(days=3))
 
     fechas_rango_pozo = pd.concat(fechas_rango_pozo, ignore_index=True).dropna()
     rango_fechas_graficos_pozo = None
@@ -16534,9 +16604,7 @@ if vista == "Producción por pozo":
     st.markdown(
         f"<span class='small-note'>Pozo seleccionado: <b>{pozo_sel}</b> | "
         f"Producción: <b>{yacs_prod_txt}</b> | "
-        f"Inyeccción: <b>{yacs_iny_txt}</b> | ",
-        #f"Conta: <b>{first_row.get(COL_CONTA, '')}</b> | "
-        #f"Registros reales cargados: <b>{len(dfp)}</b></span>",
+        f"Inyección: <b>{yacs_iny_txt}</b> | Sistema de bombeo: <b>{escape(sistema_qps)}</b></span>",
         unsafe_allow_html=True
     )
 
@@ -17084,6 +17152,10 @@ if vista == "Producción por pozo":
         zerolinecolor="black",
         linecolor='black')
 
+    if not mediciones_qps.empty:
+        _qps.agregar_marcador(fig1, mediciones_qps, "QO")
+        _qps.agregar_marcador(fig1, mediciones_qps, "GAS", secondary_y=True)
+
     marcar_inicios_yacimiento(fig1)
     marcar_eventos_seguimiento(fig1)
 
@@ -17206,6 +17278,9 @@ if vista == "Producción por pozo":
         range=[0, None],
         zerolinecolor="black",
         linecolor='black')
+
+    if not mediciones_qps.empty:
+        _qps.agregar_marcador(fig2, mediciones_qps, "AGUA")
 
     marcar_inicios_yacimiento(fig2)
 
@@ -17418,6 +17493,9 @@ if vista == "Producción por pozo":
         zerolinewidth=1,
         zerolinecolor="black",
         linecolor='black')
+
+    if not mediciones_qps.empty:
+        _qps.agregar_marcador(fig3, mediciones_qps, "RGA")
 
     marcar_inicios_yacimiento(fig3)
 
@@ -18473,6 +18551,45 @@ elif vista == "Waterflood":
     show_waterflood(load_data(conservar_nulos=True), load_coord(),
                    calcular_columnas_produccion, comparative_plot,
                    load_presiones, load_salinidad, load_muestreos_agua)
+elif vista == "Conectividad de inyección":
+    import crm_inyeccion as _crm
+    if getattr(_crm, "VERSION_CRM", 0) != 20:
+        importlib.invalidate_caches()
+        _crm = importlib.reload(_crm)
+    if getattr(_crm, "VERSION_CRM", 0) != 20:
+        st.error("Actualiza crm_inyeccion.py junto con app.py para abrir Conectividad de inyeccion.")
+        st.stop()
+
+    campaign_events, mostrar_crm = _crm.campaign_events, _crm.show
+
+    def cargar_eventos_crm():
+        seguimiento_local = Path(__file__).resolve().with_name("Seguimiento.xlsx")
+        revision = seguimiento_local.stat().st_mtime_ns if seguimiento_local.is_file() else None
+        seguimiento = load_seguimiento_actividades(
+            revision, preferir_local=True, historial_completo=True
+        )
+        try:
+            reparaciones = normalizar_columnas(load_table(TABLA_RMA))
+            terminaciones = normalizar_columnas(load_table(TABLA_TERM))
+        except sqlite3.Error:
+            return seguimiento
+        return pd.concat([
+            seguimiento,
+            campaign_events(reparaciones, "FECHA APERTURA", "RMA · apertura", convertir_fechas),
+            campaign_events(terminaciones, "FECHA", "Terminación histórica", convertir_fechas),
+        ], ignore_index=True)
+
+    mostrar_crm(
+        load_data(conservar_nulos=True),
+        pd.concat([load_coord(), load_listado()], ignore_index=True),
+        load_contorno_asignacion(),
+        cargar_eventos_crm,
+        load_presiones,
+        load_salinidad,
+        load_muestreos_agua,
+        mostrar_estilo_panel_mapas,
+        es_movil(),
+    )
 elif vista == "Presiones":
     mapa_presion()
 elif vista == "Operación Campo":
