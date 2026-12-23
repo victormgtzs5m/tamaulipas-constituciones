@@ -96,7 +96,7 @@ CAPAS_LINEAS_2D = [
 
 #Leer archivo db
 @st.cache_data(show_spinner=False)
-def load_table(tabla):
+def load_table(tabla, revision_db=None):
 
     conn = sqlite3.connect(ruta_db)
 
@@ -1996,9 +1996,9 @@ def load_pozos_rma_qoi_mapa() -> pd.DataFrame:
     )
 
 @st.cache_data(show_spinner="Cargando localizaciones...")
-def load_localizaciones() -> pd.DataFrame:
+def load_localizaciones(revision_db=None) -> pd.DataFrame:
     try:
-        loc = load_table(TABLA_LOCALIZACIONES)
+        loc = load_table(TABLA_LOCALIZACIONES, revision_db)
     except Exception as exc:
         st.warning(f"No se pudo cargar la tabla Localizaciones: {exc}")
         return pd.DataFrame()
@@ -4192,8 +4192,13 @@ def mapa_burbujas(
     localizaciones_mapa = pd.DataFrame()
     filtro_localizaciones = "Ninguno"
 
+    revision_loc_campana = None
+    if forzar_campanas_global:
+        stat_loc = Path(ruta_db).stat()
+        revision_loc_campana = (stat_loc.st_mtime_ns, stat_loc.st_size)
+
     def preparar_localizaciones_burbujas(tipo_localizaciones):
-        loc = load_localizaciones()
+        loc = load_localizaciones(revision_loc_campana)
 
         if loc.empty:
             return pd.DataFrame()
@@ -4201,10 +4206,11 @@ def mapa_burbujas(
         if tipo_localizaciones == "126":
             if ver_todos_campo:
                 return pd.DataFrame()
-            loc = loc.loc[
-                loc["ANO"].notna()
-                & loc["YACIMIENTO"].str.strip().str.upper().eq(str(yac_mapa).strip().upper())
-            ].copy()
+            yacs_loc = yacimientos_campana_sel if forzar_campanas_global else [str(yac_mapa).strip().upper()]
+            filtro_loc = loc["ANO"].notna() & loc["YACIMIENTO"].str.strip().str.upper().isin(yacs_loc)
+            if forzar_campanas_global and anios_localizaciones_sel:
+                filtro_loc &= loc["ANO"].isin(anios_localizaciones_sel)
+            loc = loc.loc[filtro_loc].copy()
         elif tipo_localizaciones == "196":
             if es_modulo_mapas and not ver_todos_campo:
                 loc = loc.loc[
@@ -4590,6 +4596,7 @@ def mapa_burbujas(
     ) if ver_campanas_global and not ver_rma_global else []
     estados_activos_mapa = set(leyenda_estados.keys())
 
+    panel_anios_campana = control_opciones_mapa
     with control_opciones_mapa:
         if usar_panel_filtros_mapa:
             #st.markdown("##### Opciones visuales")
@@ -4606,13 +4613,20 @@ def mapa_burbujas(
                     key=f"yacimientos_campana_mapa_{modo_mapa}"
                 )
                 if forzar_campanas_global:
+                    panel_anios_campana = st.container()
                     mostrar_localizaciones_196 = st.checkbox(
                         "196 Localizaciones",
                         value=False,
                         key="mostrar_localizaciones_196_campanas",
                         help="Mostrar las 196 localizaciones del módulo de Mapas."
                     )
-                localizaciones_campana_disponibles = load_localizaciones()
+                    mostrar_localizaciones_126 = st.checkbox(
+                        "126 Localizaciones",
+                        value=False,
+                        key="mostrar_localizaciones_126_campanas",
+                        help="Mostrar las localizaciones con año en la columna Ano del plan de desarrollo."
+                    )
+                localizaciones_campana_disponibles = load_localizaciones(revision_loc_campana)
                 if not localizaciones_campana_disponibles.empty:
                     localizaciones_campana_disponibles = localizaciones_campana_disponibles[
                         localizaciones_campana_disponibles["YACIMIENTO"].astype(str).str.upper().str.strip()
@@ -4676,7 +4690,7 @@ def mapa_burbujas(
                     value=False,
                     key=f"mostrar_np_total_campana_mapa_{modo_mapa}"
                 )
-                if mostrar_np_total_campana:
+                if mostrar_np_total_campana and not forzar_campanas_global:
                     anios_np_total = sorted(
                         pd.to_numeric(mapa["CAMPANA_ANIO"], errors="coerce")
                         .dropna()
@@ -4700,11 +4714,12 @@ def mapa_burbujas(
                     value=False,
                     key=f"mostrar_np_60m_campana_mapa_{modo_mapa}"
                 )
-                mostrar_todas_campanas_por_yacimiento = st.checkbox(
-                    "Mostrar todas las campañas por yacimiento",
-                    value=False,
-                    key=f"mostrar_todas_campanas_yacimiento_{modo_mapa}"
-                )
+                if not forzar_campanas_global:
+                    mostrar_todas_campanas_por_yacimiento = st.checkbox(
+                        "Mostrar todas las campañas por yacimiento",
+                        value=False,
+                        key=f"mostrar_todas_campanas_yacimiento_{modo_mapa}"
+                    )
                 mostrar_inyectores_operando = st.checkbox(
                     "Mostrar inyectores operando y volumen inyectado",
                     value=False,
@@ -4956,12 +4971,44 @@ def mapa_burbujas(
                 key=mostrar_valores_key
             )
 
+    if forzar_campanas_global:
+        with panel_anios_campana:
+            anios_campana_mapa = sorted(
+                pd.to_numeric(mapa["CAMPANA_ANIO"], errors="coerce")
+                .dropna().astype(int).unique().tolist()
+            )
+            anios_campana_mapa_sel = st.multiselect(
+                "Años de campaña",
+                options=anios_campana_mapa,
+                default=anios_campana_mapa,
+                key="anios_campana_mapa_term",
+            )
+
     destacar_operando = es_modulo_mapas and not ver_todos_campo and not ver_campanas_global
     morado_operando = "#A020F0"
     if es_modulo_mapas or mostrar_inyectores_operando:
         inyectores_operando_mapa = preparar_inyectores_operando_mapa(
             coord, x_col, y_col, None if ver_todos_campo or ver_campanas_global else yac_mapa,
         )
+
+    pozos_referencia_campana = pd.DataFrame()
+    if forzar_campanas_global:
+        pozos_referencia_campana = df_coord.loc[
+            df_coord[COL_YAC].astype(str).str.strip().str.upper().isin(yacimientos_campana_sel),
+            [COL_POZO, COL_YAC, "FONDO X UTM", "FONDO Y UTM", "CIMA X UTM", "CIMA Y UTM"],
+        ].copy()
+        fondo_x = pd.to_numeric(pozos_referencia_campana["FONDO X UTM"], errors="coerce")
+        fondo_y = pd.to_numeric(pozos_referencia_campana["FONDO Y UTM"], errors="coerce")
+        fondo_valido = fondo_x.gt(0) & fondo_y.gt(0)
+        pozos_referencia_campana[x_col] = fondo_x.where(
+            fondo_valido, pd.to_numeric(pozos_referencia_campana["CIMA X UTM"], errors="coerce")
+        )
+        pozos_referencia_campana[y_col] = fondo_y.where(
+            fondo_valido, pd.to_numeric(pozos_referencia_campana["CIMA Y UTM"], errors="coerce")
+        )
+        pozos_referencia_campana = pozos_referencia_campana.loc[
+            pozos_referencia_campana[x_col].gt(0) & pozos_referencia_campana[y_col].gt(0)
+        ].drop_duplicates([COL_POZO, COL_YAC])
 
     if ver_campanas_global and not ver_rma_global:
         if mostrar_todas_campanas_por_yacimiento:
@@ -4970,6 +5017,9 @@ def mapa_burbujas(
         mapa = mapa[
             mapa[COL_YAC].astype(str).str.upper().str.strip().isin(yacimientos_campana_sel)
         ].copy()
+        if forzar_campanas_global:
+            anio_campana = pd.to_numeric(mapa["CAMPANA_ANIO"], errors="coerce")
+            mapa = mapa.loc[anio_campana.isin(anios_campana_mapa_sel)].copy()
         if not inyectores_operando_mapa.empty:
             inyectores_operando_mapa = inyectores_operando_mapa[
                 inyectores_operando_mapa[COL_YAC].astype(str).str.upper().str.strip()
@@ -5003,6 +5053,85 @@ def mapa_burbujas(
                 0
             )
 
+    rangos_np60_campana = ("0–30", ">30–100", ">100–250", ">250")
+    colores_np60_campana = ("#FF0000", "#FFE600", "#7CFF00", "#0000E6")
+
+    escala_discreta_campana = [
+        (borde, color)
+        for i, color in enumerate(colores_np60_campana)
+        for borde in (i / len(colores_np60_campana), (i + 1) / len(colores_np60_campana))
+    ]
+
+    def clases_np60_campana(volumen):
+        return np.searchsorted([30, 100, 250], volumen, side="left")
+
+    def color_acumulada_campana(datos, columna, escala, max_total):
+        """Colores y barra de volumen, con clases discretas para Np a cinco años."""
+        volumen = datos[columna] / 1000.0
+        if forzar_campanas_global and columna == "NP_60M_BLS":
+            return dict(
+                color=clases_np60_campana(volumen),
+                colorscale=escala_discreta_campana, cmin=-.5, cmax=3.5, opacity=1,
+                colorbar=dict(
+                    title=dict(text="Np a 5 años [mb]"), thickness=14,
+                    tickvals=[0, 1, 2, 3], ticktext=rangos_np60_campana,
+                ),
+            )
+
+        etiquetas = {"NP_BLS": "Np total", "NP_12M_BLS": "Np a 1 año", "NP_60M_BLS": "Np a 5 años"}
+        es_np60 = columna == "NP_60M_BLS"
+        es_total = columna == "NP_BLS"
+        usar_estilo_campana = forzar_campanas_global and columna in {"NP_BLS", "NP_12M_BLS"}
+        if usar_estilo_campana:
+            from matplotlib import colormaps
+            from matplotlib.colors import to_hex
+
+            arcoiris = colormaps["gist_rainbow"]
+            escala = [to_hex(arcoiris(paso / 32)) for paso in range(33)]
+        return dict(
+            color=volumen, colorscale=escala,
+            cmin=0 if es_total or es_np60 else None,
+            cmax=max_total / 1000 if es_total else 300 if es_np60 else None,
+            opacity=1 if usar_estilo_campana else .4 if es_total else .62,
+            colorbar=dict(
+                title=dict(text=f"{etiquetas[columna]} [mb]"), thickness=14,
+                tickvals=[15, 65, 150, 250] if es_np60 else None,
+                ticktext=["0-30", ">30-100", ">100-200", ">200"] if es_np60 else None,
+            ),
+        )
+
+    def color_qoi_campana(gasto):
+        if forzar_campanas_global:
+            return dict(
+                color=np.searchsorted([50, 100, 160], gasto, side="left"),
+                colorscale=escala_discreta_campana, cmin=-.5, cmax=3.5, opacity=1,
+                colorbar=dict(
+                    title=dict(text="Qoi [bpd]"), thickness=14,
+                    tickvals=[0, 1, 2, 3], ticktext=["0-50", ">50-100", ">100-160", ">160"],
+                ),
+            )
+        return dict(
+            color=gasto, colorscale=escala_qoi_rangos, cmin=0, cmax=1000, opacity=.62,
+            colorbar=dict(
+                title=dict(text="Qoi [bpd]"), thickness=14,
+                tickvals=[25, 75, 130, 580], ticktext=["0-50", ">50-100", ">100-160", ">160"],
+            ),
+        )
+
+    def dibujar_nombres_campana(figura, datos, gis=False):
+        if not forzar_campanas_global or not mostrar_nombres or datos.empty:
+            return
+        posicion = dict(lat=datos["LAT"], lon=datos["LON"]) if gis else dict(x=datos[x_col], y=datos[y_col])
+        traza = go.Scattermapbox if gis else go.Scatter
+        fuente = dict(color="#10253E", size=9)
+        if not gis:
+            fuente["weight"] = 600
+        figura.add_trace(traza(
+            **posicion, mode="text", text=datos["POZO"], textposition="middle center",
+            textfont=fuente,
+            showlegend=False, hoverinfo="skip",
+        ))
+
     if usar_panel_filtros_mapa and modo_mapa != "RMA":
         if filtro_solo_perforados_term:
             mapa = mapa[mapa["PERFORADO_TERM"] == "Sí"].copy()
@@ -5025,7 +5154,7 @@ def mapa_burbujas(
             localizaciones_mapa = pd.concat(capas_localizaciones, ignore_index=True).drop_duplicates()
 
     if anios_localizaciones_sel:
-        localizaciones_por_anio = load_localizaciones()
+        localizaciones_por_anio = load_localizaciones(revision_loc_campana)
         if not localizaciones_por_anio.empty:
             if ver_campanas_global and not ver_rma_global:
                 yacs_localizaciones_activos = {
@@ -5256,6 +5385,14 @@ def mapa_burbujas(
         ("Productores Históricos", pozos_np_mapa, "green"),
         ("Inyectores Históricos", pozos_iny_mapa, "blue"),
     ]
+    if forzar_campanas_global and mostrar_np_60m_campana:
+        pozos_np60 = mapa.loc[mapa["SIZE_NP_60M_CAMPANA"].gt(0), ["POZO", "NP_60M_BLS"]]
+        clases = clases_np60_campana(pozos_np60["NP_60M_BLS"] / 1000)
+        conteos_np60 = pozos_np60.groupby(clases)["POZO"].nunique()
+        contadores_mapa.extend(
+            (f"Np a 5 años {rango} [mb]", int(conteos_np60.get(i, 0)), color)
+            for i, (rango, color) in enumerate(zip(rangos_np60_campana, colores_np60_campana))
+        )
     if es_modulo_mapas:
         from mapas_resumen import contadores_estados
 
@@ -6330,6 +6467,13 @@ def mapa_burbujas(
                 return
 
         fig_gis = go.Figure()
+        if not pozos_referencia_campana.empty:
+            referencia_gis = convertir_utm_a_latlon(pozos_referencia_campana, x_col, y_col)
+            fig_gis.add_trace(go.Scattermapbox(
+                lat=referencia_gis["LAT"], lon=referencia_gis["LON"], mode="markers",
+                marker=dict(size=5, color="#B3C2CC"), name="Pozos del yacimiento",
+                hoverinfo="skip",
+            ))
         dibujar_trayectorias_pozos(fig_gis, mapa, gis=True)
 
         if not ver_todos_campo:
@@ -6382,8 +6526,8 @@ def mapa_burbujas(
                     continue
                 fig_gis.add_trace(go.Scattermapbox(
                     lat=tmp["LAT"], lon=tmp["LON"],
-                    mode="markers+text" if mostrar_nombres else "markers",
-                    text=tmp["POZO"] if mostrar_nombres else None,
+                    mode="markers+text" if mostrar_nombres and not forzar_campanas_global else "markers",
+                    text=tmp["POZO"] if mostrar_nombres and not forzar_campanas_global else None,
                     textposition="top center",
                     textfont=dict(color="#000000", size=12) if not ver_rma_global else None,
                     marker=dict(size=10, color=color),
@@ -6398,7 +6542,7 @@ def mapa_burbujas(
                 if not qoi_gis.empty:
                     fig_gis.add_trace(go.Scattermapbox(
                         lat=qoi_gis["LAT"], lon=qoi_gis["LON"], mode="markers",
-                        marker=dict(size=qoi_gis["SIZE_QOI_CAMPANA"] + 5, color="#1F2937", opacity=0.88),
+                        marker=dict(size=qoi_gis["SIZE_QOI_CAMPANA"] + (1.6 if forzar_campanas_global else 5), color="#1F2937", opacity=0.88),
                         name="Borde Qoi", legendgroup="qoi_campana", showlegend=False,
                         hoverinfo="skip"
                     ))
@@ -6406,17 +6550,8 @@ def mapa_burbujas(
                         lat=qoi_gis["LAT"], lon=qoi_gis["LON"], mode="markers",
                         marker=dict(
                             size=qoi_gis["SIZE_QOI_CAMPANA"],
-                            color=qoi_gis["QOI_CAMPANA"],
-                            colorscale=escala_qoi_rangos,
-                            cmin=0,
-                            cmax=1000,
-                            opacity=0.62,
                             showscale=True,
-                            colorbar=dict(
-                                title=dict(text="Qoi [bpd]"), thickness=14,
-                                tickvals=[25, 75, 130, 580],
-                                ticktext=["0-50", ">50-100", ">100-160", ">160"]
-                            )
+                            **color_qoi_campana(qoi_gis["QOI_CAMPANA"]),
                         ),
                         name="Qoi campaña", legendgroup="qoi_campana", showlegend=True,
                         customdata=qoi_gis[["POZO", COL_YAC, "CAMPANA_ANIO", "QOI_CAMPANA"]],
@@ -6435,31 +6570,24 @@ def mapa_burbujas(
                 if not mostrar_np or ver_rma_global:
                     continue
                 np_gis = mapa_gis[mapa_gis[col_size] > 0].copy()
-                if col_np == "NP_BLS":
+                if col_np == "NP_BLS" and not forzar_campanas_global:
                     np_gis = np_gis[
                         pd.to_numeric(np_gis["CAMPANA_ANIO"], errors="coerce")
                         .isin(anios_np_total_sel)
                     ].copy()
                 if np_gis.empty:
                     continue
+                if forzar_campanas_global:
+                    fig_gis.add_trace(go.Scattermapbox(
+                        lat=np_gis["LAT"], lon=np_gis["LON"], mode="markers",
+                        marker=dict(size=np_gis[col_size] + 1.6, color=borde_np),
+                        legendgroup=f"{col_np}_campana", showlegend=False, hoverinfo="skip",
+                    ))
                 fig_gis.add_trace(go.Scattermapbox(
                     lat=np_gis["LAT"], lon=np_gis["LON"], mode="markers",
                     marker=dict(
-                        size=np_gis[col_size], color=np_gis[col_np] / 1000.0,
-                        colorscale=escala_np,
-                        cmin=0 if col_np in ["NP_BLS", "NP_60M_BLS"] else None,
-                        cmax=(
-                            mapa_gis["NP_BLS"].max() / 1000.0
-                            if col_np == "NP_BLS"
-                            else (300 if col_np == "NP_60M_BLS" else None)
-                        ),
-                        opacity=0.4 if col_np == "NP_BLS" else 0.62,
-                        showscale=True,
-                        colorbar=dict(
-                            title=dict(text=f"{etiqueta_np} [mb]"), thickness=14,
-                            tickvals=[15, 65, 150, 250] if col_np == "NP_60M_BLS" else None,
-                            ticktext=["0-30", ">30-100", ">100-200", ">200"] if col_np == "NP_60M_BLS" else None
-                        )
+                        size=np_gis[col_size], showscale=True,
+                        **color_acumulada_campana(np_gis, col_np, escala_np, mapa_gis["NP_BLS"].max()),
                     ),
                     name=etiqueta_np, legendgroup=f"{col_np}_campana", showlegend=True,
                     customdata=np_gis[["POZO", COL_YAC, "CAMPANA_ANIO", col_np]],
@@ -6470,6 +6598,7 @@ def mapa_burbujas(
                         f"<b>{etiqueta_np}:</b> %{{customdata[3]:,.0f}} bls<extra></extra>"
                     )
                 ))
+            dibujar_nombres_campana(fig_gis, mapa_gis, gis=True)
         elif ver_todos_campo and variable == "SAP":
 
             mapa_gis["SAP_MAPA"] = (
@@ -6833,6 +6962,12 @@ def mapa_burbujas(
     # MAPA UTM
     # =====================================================
     fig = go.Figure()
+    if not pozos_referencia_campana.empty:
+        fig.add_trace(go.Scatter(
+            x=pozos_referencia_campana[x_col], y=pozos_referencia_campana[y_col], mode="markers",
+            marker=dict(size=5, color="#B3C2CC"), name="Pozos del yacimiento",
+            hoverinfo="skip",
+        ))
     dibujar_trayectorias_pozos(fig, mapa)
 
     # En los mapas de muestras se muestran todos los pozos del yacimiento con
@@ -8012,8 +8147,12 @@ def mapa_burbujas(
             mode="markers",
             marker=dict(
                 size=tamanos_inyectores_operando(inyectores_pendientes) if destacar_operando else (10 if ver_campanas_global and not ver_rma_global else 26),
-                symbol="circle" if destacar_operando else ("diamond" if ver_campanas_global and not ver_rma_global else "circle-open"),
-                color=relleno_iny_operando if destacar_operando else "#800080",
+                symbol=(
+                    "triangle-up" if forzar_campanas_global else
+                    "circle" if destacar_operando else
+                    "diamond" if ver_campanas_global and not ver_rma_global else "circle-open"
+                ),
+                color="#2563EB" if forzar_campanas_global else relleno_iny_operando if destacar_operando else "#800080",
                 line=dict(
                     color=morado_operando if destacar_operando else ("#0B1F33" if ver_campanas_global and not ver_rma_global else "#800080"),
                     width=1.5 if destacar_operando or (ver_campanas_global and not ver_rma_global) else 4
@@ -8051,7 +8190,7 @@ def mapa_burbujas(
                 hovertemplate=("<b>Pozo:</b> %{customdata[0]}<br><b>Yacimiento:</b> %{customdata[1]}<br><b>Qoi RMA:</b> %{customdata[2]:,.2f} bpd<extra></extra>" if ver_rma_global else ("<b>Pozo:</b> %{customdata[0]}<br><b>Yacimiento:</b> %{customdata[1]}<extra></extra>" if mostrar_todas_campanas_por_yacimiento else "<b>Pozo:</b> %{customdata[0]}<br><b>Yacimiento:</b> %{customdata[1]}<br><b>Año:</b> %{customdata[2]}<extra></extra>")),
                 legendgroup=f"historico_{grupo_historico}", showlegend=True
             ))
-            if mostrar_nombres:
+            if mostrar_nombres and not forzar_campanas_global:
                 fig.add_trace(go.Scatter(
                     x=tmp[x_col], y=tmp[y_col], mode="text", text=tmp["POZO"],
                     textposition=tmp["POSICION_NOMBRE"],
@@ -8067,18 +8206,9 @@ def mapa_burbujas(
                     name="Qoi campaña",
                     marker=dict(
                         size=qoi_mapa["SIZE_QOI_CAMPANA"], sizemode="diameter",
-                        color=qoi_mapa["QOI_CAMPANA"],
-                        colorscale=escala_qoi_rangos,
-                        cmin=0,
-                        cmax=1000,
-                        opacity=0.62,
                         showscale=True,
-                        colorbar=dict(
-                            title=dict(text="Qoi [bpd]"), thickness=14,
-                            tickvals=[25, 75, 130, 580],
-                            ticktext=["0-50", ">50-100", ">100-160", ">160"]
-                        ),
-                        line=dict(color="#1F2937", width=2.5)
+                        **color_qoi_campana(qoi_mapa["QOI_CAMPANA"]),
+                        line=dict(color="#1F2937", width=.8 if forzar_campanas_global else 2.5)
                     ),
                     customdata=qoi_mapa[["POZO", COL_YAC, "CAMPANA_ANIO", "QOI_CAMPANA"]],
                     hovertemplate="<b>Pozo:</b> %{customdata[0]}<br><b>Yacimiento:</b> %{customdata[1]}<br><b>Año:</b> %{customdata[2]}<br><b>Qoi:</b> %{customdata[3]:,.2f} bpd<extra></extra>",
@@ -8097,7 +8227,7 @@ def mapa_burbujas(
             if not mostrar_np or ver_rma_global:
                 continue
             np_mapa = mapa[mapa[col_size] > 0].copy()
-            if col_np == "NP_BLS":
+            if col_np == "NP_BLS" and not forzar_campanas_global:
                 np_mapa = np_mapa[
                     pd.to_numeric(np_mapa["CAMPANA_ANIO"], errors="coerce")
                     .isin(anios_np_total_sel)
@@ -8108,22 +8238,9 @@ def mapa_burbujas(
                 x=np_mapa[x_col], y=np_mapa[y_col], mode="markers",
                 name=etiqueta_np,
                 marker=dict(
-                    size=np_mapa[col_size], sizemode="diameter",
-                    color=np_mapa[col_np] / 1000.0, colorscale=escala_np,
-                    cmin=0 if col_np in ["NP_BLS", "NP_60M_BLS"] else None,
-                    cmax=(
-                        mapa["NP_BLS"].max() / 1000.0
-                        if col_np == "NP_BLS"
-                        else (300 if col_np == "NP_60M_BLS" else None)
-                    ),
-                    opacity=0.4 if col_np == "NP_BLS" else 0.62,
-                    showscale=True,
-                    colorbar=dict(
-                        title=dict(text=f"{etiqueta_np} [mb]"), thickness=14,
-                        tickvals=[15, 65, 150, 250] if col_np == "NP_60M_BLS" else None,
-                        ticktext=["0-30", ">30-100", ">100-200", ">200"] if col_np == "NP_60M_BLS" else None
-                    ),
-                    line=dict(color=borde_np, width=2.5)
+                    size=np_mapa[col_size], sizemode="diameter", showscale=True,
+                    **color_acumulada_campana(np_mapa, col_np, escala_np, mapa["NP_BLS"].max()),
+                    line=dict(color=borde_np, width=.8 if forzar_campanas_global else 2.5),
                 ),
                 customdata=np_mapa[["POZO", COL_YAC, "CAMPANA_ANIO", col_np]],
                 hovertemplate=(
@@ -8134,6 +8251,7 @@ def mapa_burbujas(
                 ),
                 legendgroup=f"{col_np}_campana", showlegend=True
             ))
+        dibujar_nombres_campana(fig, mapa)
     elif ver_todos_campo and variable == "SAP":
 
         mapa["SAP_MAPA"] = (
@@ -8383,6 +8501,15 @@ def mapa_burbujas(
             groupclick="togglegroup"
         )
     )
+
+    if forzar_campanas_global:
+        fig.update_layout(
+            title=dict(x=.02, xanchor="left", y=.985, yanchor="top", yref="container"),
+            margin=dict(t=220 if es_movil() else 155),
+            legend=dict(
+                x=0, xanchor="left", y=.94, yanchor="top", yref="container",
+            ),
+        )
 
     fig.update_xaxes(
         title_text="UTM X",
@@ -9349,50 +9476,25 @@ def analisis_term():
     # =========================
     # FILTROS PRINCIPALES
     # =========================
-    c1, c2, c3 = st.columns(3)
-
-    with c1:
+    panel, salida = st.columns([1, 3.6], gap="medium", vertical_alignment="top")
+    with panel:
+        mostrar_estilo_panel_mapas()
+        st.markdown('<div class="map-panel-title">Gráficos de campañas</div>', unsafe_allow_html=True)
+        st.markdown('<div class="map-panel-section">Filtros</div>', unsafe_allow_html=True)
         anios = sorted(term[col_anio].dropna().astype(int).unique())
-        anio_sel = st.multiselect(
-            "Campaña / año de perforación",
-            anios,
-            default=anios
-        )
-
-    term_f = term[term[col_anio].astype("Int64").isin(anio_sel)].copy()
-
-    with c2:
+        anio_sel = st.multiselect("Año de campaña", anios, placeholder="Todas las campañas",
+                                  key="campanas_perf_anios")
+        term_f = term.loc[term[col_anio].astype("Int64").isin(anio_sel or anios)].copy()
         yacs = sorted(term_f[COL_YAC].dropna().astype(str).unique())
-        yac_sel = st.multiselect(
-            "Yacimiento",
-            yacs,
-            default=yacs
-        )
-
-    if yac_sel:
-        term_f = term_f[term_f[COL_YAC].astype(str).isin(yac_sel)].copy()
-
-    with c3:
+        yac_sel = st.multiselect("Yacimiento", yacs, placeholder="Todos los yacimientos",
+                                 key="campanas_perf_yacs")
+        if yac_sel:
+            term_f = term_f.loc[term_f[COL_YAC].astype(str).isin(yac_sel)]
         pozos = sorted(term_f[COL_POZO].dropna().astype(str).unique())
-
-        pozos_sel = st.multiselect(
-            "Pozo / Terminación",
-            pozos,
-            default=pozos,
-            key="term_pozos_sel"
-    )
-
-    if pozos_sel:
-        term_f = term_f[term_f[COL_POZO].astype(str).isin(pozos_sel)].copy()
-
-    if term_f.empty:
-        st.warning("No hay datos con los filtros seleccionados.")
-        return
-
-
-    # =========================
-    # MÉTRICAS
-    # =========================
+        pozos_sel = st.multiselect("Pozo / Terminación", pozos, placeholder="Todos los pozos",
+                                   key="campanas_perf_terminaciones")
+        if pozos_sel:
+            term_f = term_f.loc[term_f[COL_POZO].astype(str).isin(pozos_sel)]
 
     # Qoi válidos
     qoi_validos = pd.to_numeric(
@@ -9449,1310 +9551,28 @@ def analisis_term():
         else 0
     )
 
-    # =========================
-    # KPI CARDS
-    # =========================
+    import campanas_graficos as _graficos_campana
+    revision_graficos = Path(_graficos_campana.__file__).stat().st_mtime_ns
+    if getattr(_graficos_campana, "_REVISION_ARCHIVO_CARGADO", None) != revision_graficos:
+        importlib.invalidate_caches()
+        _graficos_campana = importlib.reload(_graficos_campana)
+        _graficos_campana._REVISION_ARCHIVO_CARGADO = revision_graficos
 
-    st.markdown("""
-    <div style="
-    background-color:#F8F9FA;
-    border:1px solid #D6DBDF;
-    border-radius:10px;
-    padding:12px;
-    "
-    </div>
-    """, unsafe_allow_html=True)
+    with salida:
+        _graficos_campana.mostrar_indicadores([
+            ("Pozos terminados", f"{pozos_totales:,.0f}", ""),
+            ("Qoi promedio", f"{qoi_validos.mean():,.1f}" if qoi_validos.notna().any() else "—", "bpd"),
+            ("P50 Qoi", f"{p50_qoi:,.1f}", "bpd"),
+            ("P50 Np", f"{p50_np:,.1f}", "mbl"),
+            ("Sin éxito", f"{fracaso_pct:.1f} %", f"{pozos_sin_exito} pozos"),
+        ])
 
-    m1, m2, m3, m4, m5 = st.columns(5)
-
-    with m1:
-        kpi_card(
-            "Pozos terminados",
-            f"{pozos_totales:,.0f}",
-            "",
-            #"#1F2937"
-            "#1F77B4"
-        )
-
-    with m2:
-        kpi_card(
-            "Qoi promedio",
-            f"{qoi_validos.mean():,.1f}",
-            "bpd",
-            #"#1F2937"
-            "#1F77B4"
-        )
-
-    with m3:
-        kpi_card(
-            "P50 Qoi",
-            f"{p50_qoi:,.1f}",
-            "bpd",
-            #"#1F2937"
-            "#1F77B4"
-        )
-
-    with m4:
-        kpi_card(
-            "P50 Np",
-            f"{p50_np:,.1f}",
-            "mbl",
-            #"#1F2937"
-            "#1F77B4"
-        )
-
-    with m5:
-        kpi_card(
-            "Sin Éxito",
-            f"{fracaso_pct:.1f}",
-            f"% | {pozos_sin_exito} pozos",
-            #"#B91C1C"
-            "#1F77B4"
-        )
-
-    term_f = term_f.sort_values([col_anio, COL_POZO])
-
-    term_f["POZO_CAMP"] = (
-        term_f[col_anio].astype(int).astype(str)
-        + " | "
-        + term_f[COL_POZO].astype(str)
+    produccion_graficos = df_prod_kpi.loc[df_prod_kpi[COL_POZO].astype(str).isin(poz_term_f)]
+    datos_matriz = _graficos_campana.datos_graficos(term_f, preparar_acumuladas_mapa())
+    _graficos_campana.mostrar_matriz(
+        datos_matriz, panel, salida, produccion_graficos, df_coord, load_contorno_asignacion()
     )
 
-    # =========================
-    # 1. QOI PROGRAMADO VS QOI REAL
-    # =========================
-    fig1 = go.Figure()
-
-    #fig1.add_trace(go.Bar(
-    #    x=term_f["POZO_CAMP"],
-    #    #x=term_f[COL_POZO],
-    #    y=term_f[col_qoi_prog],
-    #    name="Qo programa (bpd)",
-    #    marker=dict(
-    #        color="#1F4E79",
-    #        line=dict(color="#0B1F33", width=1.5)
-    #    ),
-    #    opacity=0.88,
-    #    text=term_f[col_qoi_prog].round(1),
-    #    textposition="outside"
-    #))
-
-    fig1.add_trace(go.Bar(
-        x=term_f["POZO_CAMP"],
-        #x=term_f[COL_POZO],
-        y=term_f[col_qoi],
-        name="Qoi real (bpd)",
-        marker=dict(
-            color="#00A65A",
-            line=dict(color="#006B3A", width=1.5)
-        ),
-        opacity=0.95,
-        text=term_f[col_qoi].round(1),
-        textposition="outside"
-    ))
-    
-    fig1.update_layout(
-        height=600,
-        title="<b>Qoi por pozo (bpd)</b>",
-        xaxis=dict(
-        tickangle=-75,
-        categoryorder="array",
-        categoryarray=term_f["POZO_CAMP"]
-        ),
-        xaxis_title="Terminación",
-        yaxis_title="Qoi (bpd)",
-        barmode="group",
-        #height=560,
-        template="plotly_white",
-        bargap=0.22,
-        bargroupgap=0.08,
-        legend=dict(
-            orientation="h",
-            yanchor="bottom",
-            y=1.03,
-            xanchor="right",
-            x=1
-        ),
-        font=dict(
-            size=14,
-            color="black",
-            family="Arial Black"
-            ),
-        plot_bgcolor="white",
-        paper_bgcolor="white"
-    )
-
-    fig1.update_xaxes(
-        tickangle=-45,
-        showline=True,
-        linewidth=1,
-        tickfont=dict(
-        size=11,
-        color="black",
-        family="Tahoma"
-        ),
-        linecolor="black"
-    )
-
-    fig1.update_yaxes(
-        showgrid=True,
-        gridcolor="#EAECEE",
-        showline=True,
-        linewidth=1,
-        tickfont=dict(
-        size=12,
-        color="black",
-        family="Arial Black"
-        ),
-        linecolor="black"
-    )
-
-    st.plotly_chart(fig1, use_container_width=True)
-
-    # =========================
-    # 2. QOI PROMEDIO Y NÚMERO DE POZOS POR CAMPAÑA (Grafico 2)
-    # =========================
-    resumen_anio = term_f.groupby(col_anio, as_index=False).agg(
-        QOI_PROM=(col_qoi, "mean"),
-        POZOS=(COL_POZO, "nunique")
-    )
-
-    fig2 = make_subplots(specs=[[{"secondary_y": True}]])
-
-    fig2.add_trace(
-    go.Bar(
-        x=resumen_anio[col_anio],
-        y=resumen_anio["QOI_PROM"],
-        name="Qoi real promedio",
-
-        marker=dict(
-            color="#14A1FF",
-            line=dict(color="#000000", width=1.5)
-        ),
-
-        text=resumen_anio["QOI_PROM"].round(1),
-
-        textposition="outside",
-
-        textfont=dict(
-            size=13,
-            color="#000000",
-            family="Tahoma"
-        ),
-
-        opacity=0.65
-    ),
-    secondary_y=False
-    )
-
-    #fig2.add_trace(
-    #    go.Scatter(
-    #        x=resumen_anio[col_anio],
-    #        y=resumen_anio["POZOS"],
-    #        mode="lines+markers+text",
-    #        name="Número de pozos",
-    #        line=dict(color="#d62728", width=2),
-    #        marker=dict(
-    #            size=10,
-    #            color="#d62728",
-    #            line=dict(color="white", width=1)
-    #        ),
-    #        text=resumen_anio["POZOS"],
-    #        textposition="bottom center"
-    #    ),
-    #    secondary_y=True
-    #)
-
-    fig2.update_layout(
-        title="<b>Qoi promedio y pozos por campaña</b>",
-        height=520,
-        font=dict(
-            size=14,
-            color="black",
-            family="Arial Black"
-            ),
-        template="plotly_white",
-        legend=dict(
-            orientation="h",
-            yanchor="bottom",
-            y=1.15,
-            xanchor="center",
-            x=0.5
-        ),
-        #font=dict(size=13),
-        plot_bgcolor="white",
-        paper_bgcolor="white"
-    )
-
-    for x, y, p in zip(
-        resumen_anio[col_anio],
-        resumen_anio["QOI_PROM"],
-        resumen_anio["POZOS"]
-    ):
-
-        fig2.add_annotation(
-            x=x,
-            y=y * 0.05,   # posición abajo dentro barra
-
-            text=f"<b>{p} pozos</b>",
-
-            showarrow=False,
-
-            font=dict(
-                size=12,
-                color="black",
-                family="Arial Black"
-            )
-        )
-
-    fig2.update_xaxes(
-        title_text="Campaña",
-        #dtick=1,
-        showline=True,
-        linewidth=1,
-        linecolor="black",
-        tickfont=dict(
-        size=12,
-        color="black",
-        family="Arial Black"
-        ),
-
-    )
-
-    fig2.update_yaxes(
-        title_text="Qoi promedio (bpd)",
-        secondary_y=False,
-        showgrid=True,
-        gridcolor="#EAECEE",
-        showline=True,
-        linewidth=1,
-        linecolor="black",
-        tickfont=dict(
-        size=12,
-        color="black",
-        family="Arial Black"
-        ),
-    )
-
-    fig2.update_yaxes(
-        title_text="Número de pozos",
-        secondary_y=True,
-        showgrid=False,
-        tickfont=dict(
-        size=12,
-        color="black",
-        family="Arial Black"
-        ),
-    )
-
-    #st.plotly_chart(fig2, use_container_width=True)
-
-    colg1, colg2 = st.columns(2)
-
-    with colg1:
-        st.plotly_chart(fig2, use_container_width=True)
-
-    with colg2:
-
-        # =========================
-        # 3. BOXPLOT QOI POR CAMPAÑA
-        # =========================
-        # =========================
-        # 3. BOXPLOT QOI POR CAMPAÑA + TOTAL
-        # =========================
-
-        term_qoi_box = term_f.copy()
-
-        term_qoi_box[col_qoi] = pd.to_numeric(
-            term_qoi_box[col_qoi],
-            errors="coerce"
-        )
-
-        term_qoi_box = term_qoi_box[
-            term_qoi_box[col_qoi].notna() &
-            (term_qoi_box[col_qoi] > 0)
-        ].copy()
-
-        term_qoi_box["ANIO_BOX"] = term_qoi_box[col_anio].astype(int).astype(str)
-
-        term_qoi_total = term_qoi_box.copy()
-        term_qoi_total["ANIO_BOX"] = "TOTAL"
-
-        term_qoi_box = pd.concat(
-            [term_qoi_box, term_qoi_total],
-            ignore_index=True
-        )
-
-        orden_box_qoi = (
-            sorted(
-                term_qoi_box.loc[
-                    term_qoi_box["ANIO_BOX"] != "TOTAL",
-                    "ANIO_BOX"
-                ].dropna().astype(str).unique().tolist()
-            )
-            + ["TOTAL"]
-        )
-
-        fig3 = px.box(
-            term_qoi_box,
-            x="ANIO_BOX",
-            y=col_qoi,
-            points="all",
-            hover_name=COL_POZO,
-            title="<b>Modelo estadístico Qoi por campaña</b>",
-            template="plotly_white",
-            category_orders={
-                "ANIO_BOX": orden_box_qoi
-            }
-        )
-        
-        #Color Cajas
-        fig3.update_traces(
-            marker=dict(
-                color="#30E460",
-                size=7,
-                opacity=0.65,
-                line=dict(color="black", width=1)
-            ),
-            line=dict(color="#006B3A", width=1),
-            fillcolor="rgba(0,166,90,0.25)"
-        )
-
-        #medianas = term_f.groupby(col_anio, as_index=False)[col_qoi].median()
-        medianas = term_qoi_box.groupby("ANIO_BOX", as_index=False)[col_qoi].median()
-
-        fig3.add_trace(go.Scatter(
-            x=medianas["ANIO_BOX"],
-            y=medianas[col_qoi],
-            mode="text",
-            text=medianas[col_qoi].round(1),
-            textposition="top center",
-            textfont=dict(
-                size=10,
-                color="black"
-            ),
-            name="Mediana",
-            showlegend=False
-        ))
-
-        fig3.update_layout(
-            height=520,
-            xaxis_title="Campaña",
-            yaxis_title="Qoi por campaña (bpd)",
-            font=dict(
-            size=14,
-            color="black",
-            family="Arial Black"
-            ),
-            plot_bgcolor="white",
-            paper_bgcolor="white"
-        )
-
-        fig3.update_xaxes(
-            dtick=1,
-            showline=True,
-            linewidth=1,
-            linecolor="black",
-            tickfont=dict(
-            size=12,
-            color="black",
-            family="Arial Black"
-            ),
-        )
-
-        fig3.update_yaxes(
-            showgrid=True,
-            gridcolor="#EAECEE",
-            showline=True,
-            linewidth=1,
-            linecolor="black",
-            tickfont=dict(
-            size=12,
-            color="black",
-            family="Arial Black"
-            ),
-        )
-
-        #st.plotly_chart(fig3, use_container_width=True)
-
-        st.plotly_chart(fig3, use_container_width=True)
-
-        # =========================
-    # 4. GASTO INICIAL VS NP POR POZO
-    # =========================
-
-    st.markdown("<div class='section-title'>Análisis de producción acumulada por campaña</div>", unsafe_allow_html=True)
-
-    # Base de producción con acumuladas calculadas
-    #df_prod_term = calcular_columnas_produccion(df.copy())
-    df_prod_term = prod = load_prod_calc().copy()
-
-    # =========================
-    # FILTRO DE TIEMPO PARA NP
-    # =========================
-    c_np1, c_np2 = st.columns([1, 3])
-
-    with c_np1:
-        meses_np = st.selectbox(
-            "Np acumulada a:",
-            ["Total", "12 meses", "36 meses", "60 meses"],
-            index=0,
-            key="filtro_np_meses_term"
-        )
-
-    df_prod_term = df_prod_term.sort_values([COL_POZO, COL_FECHA]).copy()
-
-    # Mes normalizado por pozo: 1, 2, 3, ...
-    df_prod_term["MES_PROD_TERM"] = (
-        df_prod_term
-        .groupby(COL_POZO)
-        .cumcount() + 1
-    )
-
-    if meses_np == "12 meses":
-        df_prod_np = df_prod_term[df_prod_term["MES_PROD_TERM"] <= 12].copy()
-        nombre_np = "Np a 12 meses"
-
-    elif meses_np == "36 meses":
-        df_prod_np = df_prod_term[df_prod_term["MES_PROD_TERM"] <= 36].copy()
-        nombre_np = "Np a 36 meses"
-
-    elif meses_np == "60 meses":
-        df_prod_np = df_prod_term[df_prod_term["MES_PROD_TERM"] <= 60].copy()
-        nombre_np = "Np a 60 meses"
-
-    else:
-        df_prod_np = df_prod_term.copy()
-        nombre_np = "Np (mb)"
-
-    # Np acumulada al periodo seleccionado
-    np_pozo = (
-        df_prod_np
-        .sort_values([COL_POZO, COL_FECHA])
-        .groupby(COL_POZO, as_index=False)
-        .agg(
-            NP_FINAL=(COL_NP, "last")
-        )
-    )
-    # Base de producción con acumuladas calculadas
-    #df_prod_term = calcular_columnas_produccion(df.copy())
-
-    # Última Np de cada pozo
-    #np_pozo = (
-    #    df_prod_term
-    #    .sort_values([COL_POZO, COL_FECHA])
-    #    .groupby(COL_POZO, as_index=False)
-    #    .agg(
-    #        NP_FINAL=(COL_NP, "last")
-    #    )
-    #)
-
-    # Unir Np con los pozos filtrados de TERM
-    term_np = term_f.merge(
-        np_pozo,
-        on=COL_POZO,
-        how="left"
-    )
-
-    term_np["NP_FINAL"] = pd.to_numeric(term_np["NP_FINAL"], errors="coerce").fillna(0)
-
-    term_np = term_np.sort_values([col_anio, COL_POZO])
-
-    term_np["POZO_CAMP"] = (
-        term_np[col_anio].astype(int).astype(str)
-        + " | "
-        + term_np[COL_POZO].astype(str)
-    )
-
-    # =========================
-    # 4.1 GASTO INICIAL Y NP FINAL POR POZO
-    # =========================
-
-    # =========================
-
-    # 4.1 GASTO INICIAL Y NP POR POZO / TIEMPO
-    # =========================
-
-    modo_fig4 = st.radio(
-        "Vista gráfico Qoi / Np",
-        [
-            "Qoi y Np en barras",
-            "Solo Np en scatter"
-        ],
-        horizontal=True,
-        key="modo_fig4_np"
-    )
-
-        # =====================================================
-    # POZOS ADICIONALES DESDE TABLA_PROD PARA SCATTER NP
-    # =====================================================
-
-    # Pozos de producción filtrados por el yacimiento seleccionado en TERM
-    df_prod_yac_extra = df_prod_term.copy()
-
-    if yac_sel:
-        df_prod_yac_extra = df_prod_yac_extra[
-            df_prod_yac_extra[COL_YAC].astype(str).isin(yac_sel)
-        ].copy()
-
-    pozos_term_actuales = term_f[COL_POZO].dropna().astype(str).unique().tolist()
-
-    pozos_prod_extra = sorted(
-        df_prod_yac_extra[COL_POZO]
-        .dropna()
-        .astype(str)
-        .unique()
-    )
-
-    pozos_extra_sel = st.multiselect(
-        "Agregar pozos adicionales desde producción",
-        options=[p for p in pozos_prod_extra if p not in pozos_term_actuales],
-        default=[],
-        key="pozos_extra_np_scatter_term"
-    )
-
-    if modo_fig4 == "Qoi y Np en barras":
-
-        fig4 = make_subplots(specs=[[{"secondary_y": True}]])
-
-        fig4.add_trace(
-            go.Bar(
-                x=term_np["POZO_CAMP"],
-                y=term_np[col_qoi],
-                name="Qoi (bpd)",
-                marker=dict(
-                    color="#00A65A",
-                    line=dict(color="#000000", width=1.5)
-                ),
-                text=term_np[col_qoi].round(1),
-                textposition="outside",
-                textfont=dict(
-                    size=12,
-                    color="black",
-                    family="Tahoma"
-                ),
-                opacity=0.80
-            ),
-            secondary_y=False
-        )
-
-        fig4.add_trace(
-        go.Scatter(
-            x=term_np["POZO_CAMP"],
-            y=term_np["NP_FINAL"],
-
-            name=nombre_np,
-
-            mode="lines+markers+text",
-
-            line=dict(
-                color="#1F4E79",
-                width=3
-            ),
-
-            marker=dict(
-                size=9,
-                color="#1F4E79",
-                line=dict(
-                    color="white",
-                    width=1
-                )
-            ),
-
-            text=term_np["NP_FINAL"].round(1),
-
-            textposition="top center",
-
-            textfont=dict(
-                size=11,
-                color="black",
-                family="Tahoma"
-            )
-            ),
-            secondary_y=True
-        )
-
-        fig4.update_layout(
-            title=f"<b>Gasto inicial y {nombre_np} por pozo</b>",
-            xaxis=dict(
-                tickangle=-75,
-                categoryorder="array",
-                categoryarray=term_np["POZO_CAMP"]
-            ),
-            height=650,
-            template="plotly_white",
-            barmode="group",
-            legend=dict(
-                orientation="h",
-                yanchor="bottom",
-                y=1.12,
-                xanchor="center",
-                x=0.5
-            ),
-            font=dict(
-                size=14,
-                color="black",
-                family="Arial Black"
-            ),
-            plot_bgcolor="white",
-            paper_bgcolor="white"
-        )
-
-        fig4.update_xaxes(
-            title_text="Campaña | Terminación",
-            showline=True,
-            linewidth=1,
-            linecolor="black",
-            tickfont=dict(
-                size=11,
-                color="black",
-                family="Tahoma"
-            )
-        )
-
-        fig4.update_yaxes(
-            title_text="Qoi (bpd)",
-            secondary_y=False,
-            showgrid=True,
-            gridcolor="#EAECEE",
-            showline=True,
-            linewidth=1,
-            linecolor="black",
-            tickfont=dict(
-                size=12,
-                color="black",
-                family="Arial Black"
-            )
-        )
-
-        fig4.update_yaxes(
-            title_text=f"{nombre_np}",
-            secondary_y=True,
-            showgrid=False,
-            tickfont=dict(
-                size=12,
-                color="black",
-                family="Arial Black"
-            )
-        )
-
-        st.plotly_chart(fig4, use_container_width=True)
-
-    else:
-
-        # Pozos TERM + pozos adicionales seleccionados desde producción
-        pozos_term_np = term_np[COL_POZO].dropna().astype(str).unique().tolist()
-
-        pozos_scatter_np = list(
-            dict.fromkeys(
-                pozos_term_np + pozos_extra_sel
-            )
-        )
-
-        df_scatter_np = df_prod_np[
-            df_prod_np[COL_POZO].astype(str).isin(pozos_scatter_np)
-        ].copy()
-
-
-        #################
-        # Agregar año/campaña para pozos TERM
-        df_scatter_np = df_scatter_np.merge(
-            term_np[[COL_POZO, col_anio]].drop_duplicates(),
-            on=COL_POZO,
-            how="left"
-        )
-
-        # Los pozos adicionales no tienen campaña TERM
-        df_scatter_np[col_anio] = df_scatter_np[col_anio].fillna("Extra PROD")
-
-        df_scatter_np["TIPO_POZO"] = np.where(
-        df_scatter_np[col_anio] == "Extra PROD",
-        "Extra PROD",
-        "TERM"
-        )
-
-        df_scatter_np["POZO_LEYENDA"] = np.where(
-            df_scatter_np[col_anio].astype(str) == "Extra PROD",
-            df_scatter_np[COL_POZO].astype(str) + " | Extra PROD",
-            df_scatter_np[COL_POZO].astype(str) + " | " + df_scatter_np[col_anio].astype(str)
-        )
-
-        fig4 = px.scatter(
-            df_scatter_np,
-            x="MES_PROD_TERM",
-            y=COL_NP,
-            color="TIPO_POZO",
-            symbol=COL_POZO,
-            hover_name=COL_POZO,
-            hover_data={
-                col_anio: True,
-                "MES_PROD_TERM": True,
-                COL_NP: ":,.1f"
-            },
-            color_discrete_map={
-                "TERM": "#FF0000",       # pozos del filtro inicial: rojo
-                "Extra PROD": "#000000"  # pozos adicionales: negro
-            },
-            title=f"<b>Comportamiento de {nombre_np} por tiempo de producción</b>",
-            template="plotly_white"
-        )   
-
-        for trace in fig4.data:
-
-            if "Extra PROD" in trace.name:
-
-                trace.line.color = "#000000"
-
-            else:
-
-                trace.line.color = "#FF0000"
-
-        fig4.update_traces(
-            mode="lines",
-            line=dict(width=2)
-        )
-
-        fig4.update_layout(
-            height=560,
-            legend_title_text="Pozo",
-            font=dict(
-                size=14,
-                color="black",
-                family="Arial Black"
-            ),
-            plot_bgcolor="white",
-            paper_bgcolor="white"
-        )
-
-        fig4.update_xaxes(
-            title_text="Tiempo de producción, meses",
-            dtick=6,
-            showline=True,
-            linewidth=1,
-            linecolor="black",
-            tickfont=dict(
-                size=12,
-                color="black",
-                family="Arial Black"
-            )
-        )
-
-        fig4.update_yaxes(
-            title_text=f"{nombre_np}",
-            showgrid=True,
-            gridcolor="#EAECEE",
-            showline=True,
-            linewidth=1,
-            linecolor="black",
-            tickfont=dict(
-                size=12,
-                color="black",
-                family="Arial Black"
-            )
-        )
-
-        st.plotly_chart(fig4, use_container_width=True)
-
-    # =========================
-    # 4.2 NP PROMEDIO Y NÚMERO DE POZOS POR CAMPAÑA
-    # =========================
-
-    #Aqui debo corregir las terminaciones
-    resumen_np = term_np.groupby(col_anio, as_index=False).agg(
-        NP_PROM=("NP_FINAL", "mean"),
-        POZOS=(COL_POZO, "nunique")
-    )
-
-    fig5 = go.Figure()
-
-    # =========================
-    # 5. BOXPLOT NP RMA ERROR
-    # =========================
-
-    #medianas_np = term_np.groupby("ANIO_BOX", as_index=False)["NP_FINAL"].median()
-    medianas_np = term_np.groupby(col_anio, as_index=False)["NP_FINAL"].median()
-
-    resumen_np = term_np.groupby(col_anio, as_index=False).agg(
-    NP_PROM=("NP_FINAL", "mean"),
-    POZOS=(COL_POZO, "nunique")
-    )
-
-    # =========================
-    # 4.2 MEJOR DISTRIBUCIÓN AJUSTADA NP - TODOS LOS POZOS
-    # =========================
-
-    term_np_dist = term_np.copy()
-
-    term_np_dist["NP_FINAL"] = pd.to_numeric(
-        term_np_dist["NP_FINAL"],
-        errors="coerce"
-    )
-
-    term_np_dist = term_np_dist[
-        term_np_dist["NP_FINAL"].notna() &
-        (term_np_dist["NP_FINAL"] > 0)
-    ].copy()
-
-    datos = term_np_dist["NP_FINAL"].dropna().values.astype(float)
-
-    fig5 = go.Figure()
-
-    if len(datos) >= 3:
-
-        try:
-            from scipy import stats
-
-            distribuciones = {
-                "Normal": stats.norm,
-                "Lognormal": stats.lognorm,
-                "Gamma": stats.gamma,
-                "Weibull": stats.weibull_min,
-                "Exponencial": stats.expon
-            }
-
-            resultados = []
-
-            for nombre, dist in distribuciones.items():
-
-                try:
-                    # Para distribuciones positivas se fija loc=0
-                    if nombre in ["Lognormal", "Gamma", "Weibull", "Exponencial"]:
-                        params = dist.fit(datos, floc=0)
-                    else:
-                        params = dist.fit(datos)
-
-                    pdf_vals = dist.pdf(datos, *params)
-                    pdf_vals = np.where(pdf_vals <= 0, 1e-12, pdf_vals)
-
-                    log_likelihood = np.sum(np.log(pdf_vals))
-                    k = len(params)
-                    n = len(datos)
-
-                    aic = 2 * k - 2 * log_likelihood
-                    bic = k * np.log(n) - 2 * log_likelihood
-
-                    ks_stat, ks_pvalue = stats.kstest(
-                        datos,
-                        dist.cdf,
-                        args=params
-                    )
-
-                    resultados.append({
-                        "Distribución": nombre,
-                        "Dist": dist,
-                        "Params": params,
-                        "AIC": aic,
-                        "BIC": bic,
-                        "KS": ks_stat,
-                        "PValue": ks_pvalue
-                    })
-
-                except Exception:
-                    continue
-
-            if len(resultados) == 0:
-                raise ValueError("No se pudo ajustar ninguna distribución.")
-
-            resultados_df = pd.DataFrame(resultados).sort_values("AIC")
-            mejor = resultados_df.iloc[0]
-
-            mejor_nombre = mejor["Distribución"]
-            mejor_dist = mejor["Dist"]
-            mejor_params = mejor["Params"]
-
-            # Histograma normalizado
-            fig5.add_trace(go.Histogram(
-                x=datos,
-                histnorm="probability density",
-                nbinsx=15,
-                name="Datos observados",
-                opacity=0.55,
-                marker=dict(
-                    color="#F4B183",
-                    line=dict(color="black", width=1)
-                )
-            ))
-
-            # Curva de mejor ajuste
-            x_grid = np.linspace(
-                datos.min() * 0.90,
-                datos.max() * 1.10,
-                400
-            )
-
-            x_grid = x_grid[x_grid > 0]
-
-            y_fit = mejor_dist.pdf(x_grid, *mejor_params)
-
-            fig5.add_trace(go.Scatter(
-                x=x_grid,
-                y=y_fit,
-                mode="lines",
-                name=f"Mejor ajuste: {mejor_nombre}",
-                line=dict(
-                    color="#C55A11",
-                    width=4
-                )
-            ))
-
-            # Estadísticos
-            p10 = np.percentile(datos, 10)
-            p50 = np.percentile(datos, 50)
-            p90 = np.percentile(datos, 90)
-            media = np.mean(datos)
-
-            for valor, nombre_linea, color_linea in [
-                (p10, "P10", "#1F77B4"),
-                (p50, "P50", "#000000"),
-                (p90, "P90", "#2CA02C"),
-                #(media, "Media", "#D62728")
-            ]:
-                fig5.add_vline(
-                    x=valor,
-                    line_width=2,
-                    line_dash="dash",
-                    line_color=color_linea,
-                    annotation_text=f"{nombre_linea}: {valor:,.1f}",
-                    annotation_position="top"
-                )
-
-            fig5.update_layout(
-                title=(
-                    f"<b>Mejor distribución ajustada de {nombre_np}</b><br>"
-                    f"<sup>Distribución seleccionada: {mejor_nombre} | "
-                    f"AIC: {mejor['AIC']:.1f} | KS: {mejor['KS']:.3f}</sup>"
-                ),
-                height=520,
-                template="plotly_white",
-                xaxis_title=f"{nombre_np}",
-                yaxis_title="Densidad probabilística",
-                showlegend=True,
-                legend=dict(
-                    orientation="h",
-                    yanchor="bottom",
-                    y=1.05,
-                    xanchor="center",
-                    x=0.5
-                ),
-                font=dict(
-                    size=14,
-                    color="black",
-                    family="Arial Black"
-                ),
-                plot_bgcolor="white",
-                paper_bgcolor="white",
-                bargap=0.05
-            )
-
-        except Exception as e:
-
-            st.warning(f"No se pudo ajustar la distribución: {e}")
-
-            fig5.add_trace(go.Histogram(
-                x=datos,
-                nbinsx=15,
-                name="Datos observados",
-                marker=dict(
-                    color="#F4B183",
-                    line=dict(color="black", width=1)
-                )
-            ))
-
-            fig5.update_layout(
-                title=f"<b>Histograma de {nombre_np}</b>",
-                height=520,
-                template="plotly_white",
-                xaxis_title=f"{nombre_np}",
-                yaxis_title="Frecuencia de pozos",
-                font=dict(
-                    size=14,
-                    color="black",
-                    family="Arial Black"
-                ),
-                plot_bgcolor="white",
-                paper_bgcolor="white"
-            )
-
-    else:
-
-        fig5.add_annotation(
-            text="No hay suficientes datos para ajustar una distribución.",
-            x=0.5,
-            y=0.5,
-            showarrow=False,
-            xref="paper",
-            yref="paper",
-            font=dict(size=16, color="black")
-        )
-
-        fig5.update_layout(
-            title=f"<b>Distribución de {nombre_np}</b>",
-            height=520,
-            template="plotly_white"
-        )
-
-    fig5.update_xaxes(
-        showline=True,
-        linewidth=1,
-        linecolor="black",
-        tickfont=dict(
-            size=12,
-            color="black",
-            family="Arial Black"
-        )
-    )
-
-    fig5.update_yaxes(
-        showgrid=True,
-        gridcolor="#EAECEE",
-        showline=True,
-        linewidth=1,
-        linecolor="black",
-        tickfont=dict(
-            size=12,
-            color="black",
-            family="Arial Black"
-        )
-    )
-    # =========================
-    # 4.3 BOXPLOT NP POR CAMPAÑA
-    # =========================
-
-    # =====================================================
-    # AGREGAR POZOS EXTRA PROD SOLO AL BOXPLOT / VIOLIN NP
-    # =====================================================
-    extra_np_box = np_pozo[
-        np_pozo[COL_POZO].astype(str).isin(pozos_extra_sel)
-    ].copy()
-
-    extra_np_box[col_anio] = "Extra PROD"
-    extra_np_box[col_qoi] = np.nan
-
-    extra_np_box = extra_np_box.rename(
-        columns={
-            "NP_FINAL": "NP_FINAL"
-        }
-    )
-
-    metrica_box = st.radio(
-        "Variable del modelo estadístico por campaña / total filtrado",
-        ["Np", "EUR", "Np y EUR"],
-        horizontal=True,
-        key="term_metrica_box_np_eur"
-    )
-    nombre_box = nombre_np if metrica_box == "Np" else "EUR (mb)"
-    if metrica_box == "Np y EUR":
-        nombre_box = "Volumen (mb)"
-
-    # Base original: campañas + pozos extra
-    term_np_box = pd.concat(
-        [
-            term_np[[COL_POZO, col_anio, "NP_FINAL"]],
-            extra_np_box[[COL_POZO, col_anio, "NP_FINAL"]]
-        ],
-        ignore_index=True
-    )
-
-    # EUR usa Np total y reserva por terminacion, ambas en mb.
-    term_np_box["VALOR_BOX"] = term_np_box["NP_FINAL"]
-    if metrica_box in ["EUR", "Np y EUR"]:
-        np_total_box = (
-            df_prod_term.sort_values([COL_POZO, COL_FECHA])
-            .groupby(COL_POZO)[COL_NP].last()
-        )
-        reserva_box = pd.Series(dtype=float)
-        if "RESERVA (MB)" in term.columns:
-            reservas_term = term[[COL_POZO, "RESERVA (MB)"]].copy()
-            reservas_term["RESERVA (MB)"] = pd.to_numeric(
-                reservas_term["RESERVA (MB)"], errors="coerce"
-            )
-            reserva_box = reservas_term.groupby(COL_POZO)["RESERVA (MB)"].last()
-        else:
-            st.warning("TERM no contiene la columna Reserva (mb); EUR mostrará solo la Np total.")
-        term_np_box["VALOR_BOX"] = (
-            pd.to_numeric(term_np_box[COL_POZO].map(np_total_box), errors="coerce").fillna(0)
-            + term_np_box[COL_POZO].map(reserva_box).fillna(0)
-        )
-        st.caption("EUR = Np total + Reserva (mb) por pozo. Sin reserva se conserva la Np total. El filtro de meses aplica solo a Np.")
-
-    if metrica_box == "Np y EUR":
-        box_np = term_np_box.copy()
-        box_np["VALOR_BOX"] = box_np["NP_FINAL"]
-        box_np["VARIABLE"] = "Np"
-        term_np_box["VARIABLE"] = "EUR"
-        term_np_box = pd.concat([box_np, term_np_box], ignore_index=True)
-
-    term_np_box["VALOR_BOX"] = pd.to_numeric(
-        term_np_box["VALOR_BOX"],
-        errors="coerce"
-    )
-
-    term_np_box = term_np_box[
-        term_np_box["VALOR_BOX"].notna() &
-        (term_np_box["VALOR_BOX"] > 0)
-    ].copy()
-
-    # Convertir año a texto
-    term_np_box["ANIO_BOX"] = term_np_box[col_anio].astype(str)
-
-    # Crear TOTAL con todas las muestras filtradas
-    term_np_total = term_np_box.copy()
-    term_np_total["ANIO_BOX"] = "TOTAL"
-
-    # Unir campañas + TOTAL
-    term_np_box = pd.concat(
-        [term_np_box, term_np_total],
-        ignore_index=True
-    )
-
-    orden_box_np = (
-        sorted(
-            term_np_box.loc[
-                term_np_box["ANIO_BOX"] != "TOTAL",
-                "ANIO_BOX"
-            ].dropna().astype(str).unique().tolist()
-        )
-        + ["TOTAL"]
-    )
-
-    if metrica_box == "Np y EUR":
-        fig6 = px.box(
-            term_np_box,
-            x="ANIO_BOX",
-            y="VALOR_BOX",
-            color="VARIABLE",
-            points="all",
-            hover_name=COL_POZO,
-            title="<b>Modelo estadístico Np y EUR por campaña / total filtrado</b>",
-            labels={"VALOR_BOX": nombre_box, "VARIABLE": "Variable"},
-            template="plotly_white",
-            category_orders={"ANIO_BOX": orden_box_np, "VARIABLE": ["Np", "EUR"]},
-            color_discrete_map={"Np": "#C55A11", "EUR": "#1F77B4"}
-        )
-        fig6.update_traces(
-            boxmean=True,
-            marker=dict(size=7, opacity=0.65),
-            selector=dict(type="box")
-        )
-        fig6.update_layout(boxmode="group")
-    else:
-        fig6 = px.box(
-            term_np_box,
-            x="ANIO_BOX",
-            y="VALOR_BOX",
-            points="all",
-            hover_name=COL_POZO,
-            title=f"<b>Modelo estadístico {metrica_box} por campaña / total filtrado</b>",
-            labels={"VALOR_BOX": nombre_box},
-            template="plotly_white",
-            category_orders={
-                "ANIO_BOX": orden_box_np
-            }
-        )
-
-        promedios_np = (
-            term_np_box
-            .groupby("ANIO_BOX", as_index=False)["VALOR_BOX"]
-            .mean()
-        )
-
-        fig6.add_trace(
-            go.Scatter(
-            x=promedios_np["ANIO_BOX"],
-            y=promedios_np["VALOR_BOX"],
-            mode="markers+text",
-            text=promedios_np["VALOR_BOX"].round(1),
-            textposition="top center",
-            textfont=dict(
-                size=10,
-                color="blue"
-            ),
-            marker=dict(
-                symbol="square",
-                size=8,
-                color="blue",
-                line=dict(color="black", width=1)
-            ),
-            name="Promedio",
-            )
-        )
-
-        fig6.update_traces(
-            marker=dict(
-                color="#F4B183",
-                size=7,
-                opacity=0.65,
-                line=dict(color="black", width=1)
-            ),
-            line=dict(color="#C55A11", width=1),
-            fillcolor="rgba(244,177,131,0.35)",
-            selector=dict(type="box")
-        )
-
-        #medianas_np = term_np.groupby(col_anio, as_index=False)["VALOR_BOX"].median()
-        medianas_np = term_np_box.groupby("ANIO_BOX", as_index=False)["VALOR_BOX"].median()
-
-        fig6.add_trace(go.Scatter(
-            x=medianas_np["ANIO_BOX"],
-            y=medianas_np["VALOR_BOX"],
-            mode="text",
-            text=medianas_np["VALOR_BOX"].round(1),
-            textposition="top center",
-            textfont=dict(
-                size=10,
-                color="black"
-            ),
-            name="Mediana",
-            showlegend=False
-        ))
-
-    fig6.update_layout(
-        height=520,
-        xaxis_title="Campaña",
-        yaxis_title=nombre_box,
-        #yaxis_title="Producción Acumulada (mbl)",
-        font=dict(
-            size=14,
-            color="black",
-            family="Arial Black"
-        ),
-        plot_bgcolor="white",
-        paper_bgcolor="white"
-    )
-
-    fig6.update_xaxes(
-        dtick=1,
-        showline=True,
-        linewidth=1,
-        linecolor="black",
-        tickfont=dict(
-            size=12,
-            color="black",
-            family="Arial Black"
-        )
-    )
-
-    fig6.update_yaxes(
-        showgrid=True,
-        gridcolor="#EAECEE",
-        showline=True,
-        linewidth=1,
-        linecolor="black",
-        tickfont=dict(
-            size=12,
-            color="black",
-            family="Arial Black"
-        )
-    )
-
-    colnp1, colnp2 = st.columns(2)
-
-    with colnp1:
-        st.plotly_chart(fig5, use_container_width=True)
-
-    with colnp2:
-        st.plotly_chart(fig6, use_container_width=True)
-        
     # =========================
     # MAPA DE BURBUJAS FILTRADO CON TERM
     # =========================
@@ -16277,7 +15097,7 @@ def analisis_rga_yacimiento():
 import navegacion as _navegacion
 
 # Actualiza tambien las sesiones abiertas que conservaron el menu anterior.
-if getattr(_navegacion, "VERSION_MENU", 0) != 6:
+if getattr(_navegacion, "VERSION_MENU", 0) != 7:
     importlib.invalidate_caches()
     _navegacion = importlib.reload(_navegacion)
 
