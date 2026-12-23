@@ -16298,15 +16298,17 @@ if vista in ["Pronóstico", "Type Curve"]:
 # =========================================================
 # FILTROS SOLO PARA PRODUCCIÓN POR POZO Y COMPARATIVA
 # =========================================================
-if vista == "Producción por pozo":
-    from html import escape
-
+if vista in ["Producción por pozo", "Comparativa por pozo"]:
     import mediciones_qps as _qps
     revision_qps = Path(_qps.__file__).stat().st_mtime_ns
     if getattr(_qps, "_REVISION_ARCHIVO_CARGADO", None) != revision_qps:
         importlib.invalidate_caches()
         _qps = importlib.reload(_qps)
         _qps._REVISION_ARCHIVO_CARGADO = revision_qps
+
+if vista == "Producción por pozo":
+    from html import escape
+
     import produccion_estilo as _estilo_prod
     revision_estilo_prod = Path(_estilo_prod.__file__).stat().st_mtime_ns
     if getattr(_estilo_prod, "_REVISION_ARCHIVO_CARGADO", None) != revision_estilo_prod:
@@ -16699,9 +16701,36 @@ if vista == "Producción por pozo":
 # =========================================================
 # Comparativa FUNCIÓN PARA GRÁFICAS COMPARATIVAS
 # =========================================================
+def agregar_mediciones_comparativa(fig, mediciones, variable, variable_etiqueta,
+                                    colores_por_pozo, inicios, normalizar_tiempo, semilog=False):
+    if mediciones.empty:
+        return fig
+    datos = mediciones.dropna(subset=[variable])
+    if semilog:
+        datos = datos.loc[datos[variable].gt(0)]
+
+    for pozo, grupo in datos.groupby("TERMINACION", sort=False):
+        fechas = grupo["FECHA"]
+        x = fechas
+        if normalizar_tiempo:
+            inicio = inicios.loc[pozo]
+            x = (
+                (fechas.dt.year - inicio.year) * 12 + fechas.dt.month - inicio.month
+                + (fechas.dt.day - 1) / fechas.dt.days_in_month
+                - (inicio.day - 1) / inicio.days_in_month
+            )
+        fig.add_scatter(
+            x=x, y=grupo[variable], mode="markers", name=f"{pozo} · Medición",
+            marker=dict(symbol="square", size=6, color=colores_por_pozo[pozo],
+                        line=dict(color="white", width=.6)),
+            hovertemplate=f"{variable_etiqueta}: %{{y:,.2f}}<extra></extra>",
+        )
+    return fig
+
+
 def comparative_plot(
     data, y_col, title, y_title, pozos_sel_comp,
-    semilog=False, normalizar_tiempo=False, rango_fechas=None
+    colores_por_pozo, semilog=False, normalizar_tiempo=False, rango_fechas=None
 ):
 
     fig = go.Figure()
@@ -16751,7 +16780,7 @@ def comparative_plot(
                 y=y_values,
                 mode="lines",
                 name=str(pozo),
-                line=dict(width=2.8),
+                line=dict(width=2.8, color=colores_por_pozo[str(pozo).strip()]),
                 marker=dict(
                     size=1,
                     line=dict(color="white", width=0.8)
@@ -17673,6 +17702,17 @@ elif vista == "Comparativa por pozo":
                 for i, pozo in enumerate(pozos_sel_comp)
             }
 
+            try:
+                mediciones_comp = _qps.cargar_mediciones(ruta_db, revision_db_produccion, df_prod_pozo_fisico)
+                mediciones_comp = mediciones_comp.loc[
+                    mediciones_comp["TERMINACION"].isin(pozos_sel_comp)
+                    & mediciones_comp[["QO", "RGA", "AGUA"]].notna().any(axis=1)
+                ]
+            except (OSError, ValueError) as exc:
+                st.warning(f"No se pudieron cargar las mediciones QPS: {exc}")
+                mediciones_comp = pd.DataFrame()
+            inicios_mediciones_comp = df_comp.groupby(COL_POZO)[COL_FECHA].min()
+
             muestreos_agua_comp = load_muestreos_agua()
             claves_sel_agua_comp = set(
                 normalizar_clave_texto(pd.Series(pozos_sel_comp)).tolist()
@@ -17687,6 +17727,8 @@ elif vista == "Comparativa por pozo":
             # Incluye producción, presión, salinidad y densidad API para no
             # ocultar mediciones posteriores al último mes de producción.
             fechas_rango_comp = [pd.to_datetime(df_comp[COL_FECHA], errors="coerce")]
+            if not mediciones_comp.empty:
+                fechas_rango_comp.append(mediciones_comp["FECHA"])
             if not muestreos_agua_comp.empty:
                 fechas_rango_comp.append(muestreos_agua_comp["FECHA MUESTREO"])
 
@@ -17719,35 +17761,21 @@ elif vista == "Comparativa por pozo":
                 fecha_max + margen_fecha_comp
             )
 
-            st.plotly_chart(
-                comparative_plot(
-                    df_comp,
-                    COL_QO,
-                    "Producción de aceite por pozo",
-                    "Qo (bpd)",
-                    pozos_sel_comp,
-                    semilog=usar_semilog,
-                    normalizar_tiempo=normalizar_tiempo,
-                    rango_fechas=rango_fechas_comp
-                ),
-                use_container_width=True
-            )
+            for variable, columna, titulo, etiqueta in [
+                ("QO", COL_QO, "Producción de aceite por pozo", "Qo (bpd)"),
+                ("RGA", COL_RGA, "RGA por pozo", "RGA (pc/bl)"),
+            ]:
+                figura = comparative_plot(
+                    df_comp, columna, titulo, etiqueta, pozos_sel_comp, color_por_pozo_comp,
+                    semilog=usar_semilog, normalizar_tiempo=normalizar_tiempo,
+                    rango_fechas=rango_fechas_comp,
+                )
+                agregar_mediciones_comparativa(
+                    figura, mediciones_comp, variable, etiqueta, color_por_pozo_comp,
+                    inicios_mediciones_comp, normalizar_tiempo, semilog=usar_semilog,
+                )
+                st.plotly_chart(figura, use_container_width=True)
 
-            st.plotly_chart(
-                comparative_plot(
-                    df_comp,
-                    COL_RGA,
-                    "RGA por pozo",
-                    "RGA (pc/bl)",
-                    pozos_sel_comp,
-                    semilog=usar_semilog,
-                    normalizar_tiempo=normalizar_tiempo,
-                    rango_fechas=rango_fechas_comp
-                ),
-                use_container_width=True
-            )
-
-            # =========================
             # =========================
             # 3. COMPARATIVO %Agua
             # =========================
@@ -17941,6 +17969,10 @@ elif vista == "Comparativa por pozo":
             if not normalizar_tiempo:
                 fig_agua.update_xaxes(range=list(rango_fechas_comp))
             
+            agregar_mediciones_comparativa(
+                fig_agua, mediciones_comp, "AGUA", "Corte de agua (%)", color_por_pozo_comp,
+                inicios_mediciones_comp, normalizar_tiempo,
+            )
             st.plotly_chart(fig_agua, use_container_width=True)
 
             # =========================
