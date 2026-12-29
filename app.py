@@ -17099,6 +17099,7 @@ elif vista == "Comparativa por pozo":
                     salinidad_comp["SALINIDAD_PPM"],
                     errors="coerce"
                 )
+                api_comp = salinidad_comp.dropna(subset=["FECHA MUESTREO", "API"]).copy()
                 salinidad_comp = salinidad_comp.dropna(
                     subset=["FECHA MUESTREO", "SALINIDAD_PPM"]
                 ).copy()
@@ -17236,127 +17237,126 @@ elif vista == "Comparativa por pozo":
 
                     st.plotly_chart(fig_sal, use_container_width=True)
 
-                    api_comp = salinidad_comp.dropna(subset=["API"]).copy()
 
-                    if not api_comp.empty:
-                        fig_api = go.Figure()
+                if not api_comp.empty:
+                    fig_api = go.Figure()
 
-                        for pozo in pozos_sel_comp:
-                            clave_pozo_api = normalizar_clave_texto(pd.Series([pozo])).iloc[0]
-                            dfi_api = api_comp[
-                                (normalizar_clave_texto(api_comp["TERMINACION"]) == clave_pozo_api) |
-                                (normalizar_clave_texto(api_comp["POZO"]) == clave_pozo_api)
-                            ].copy()
+                    for pozo in pozos_sel_comp:
+                        clave_pozo_api = normalizar_clave_texto(pd.Series([pozo])).iloc[0]
+                        dfi_api = api_comp[
+                            (normalizar_clave_texto(api_comp["TERMINACION"]) == clave_pozo_api) |
+                            (normalizar_clave_texto(api_comp["POZO"]) == clave_pozo_api)
+                        ].copy()
 
-                            if dfi_api.empty:
-                                continue
+                        if dfi_api.empty:
+                            continue
 
-                            dfi_api = dfi_api.sort_values("FECHA MUESTREO").reset_index(drop=True)
+                        dfi_api = dfi_api.sort_values("FECHA MUESTREO").reset_index(drop=True)
 
-                            if normalizar_tiempo:
-                                dfi_api[COL_TIEMPO_NORM] = range(len(dfi_api))
-                                x_values = dfi_api[COL_TIEMPO_NORM]
-                                hover_x = "Muestreo normalizado: %{x}"
-                                x_title = "Tiempo normalizado, muestreos"
-                            else:
-                                x_values = dfi_api["FECHA MUESTREO"]
-                                hover_x = "Fecha muestreo: %{x|%d/%m/%Y}"
-                                x_title = "Fecha"
+                        if normalizar_tiempo:
+                            dfi_api[COL_TIEMPO_NORM] = range(len(dfi_api))
+                            x_values = dfi_api[COL_TIEMPO_NORM]
+                            hover_x = "Muestreo normalizado: %{x}"
+                            x_title = "Tiempo normalizado, muestreos"
+                        else:
+                            x_values = dfi_api["FECHA MUESTREO"]
+                            hover_x = "Fecha muestreo: %{x|%d/%m/%Y}"
+                            x_title = "Fecha"
 
-                            fig_api.add_trace(
-                                go.Scatter(
-                                    x=x_values,
-                                    y=dfi_api["API"],
-                                    mode="markers",
-                                    name=f"{pozo} - °API",
-                                    marker=dict(
-                                        size=8,
-                                        symbol="circle",
-                                        color=color_por_pozo_comp.get(str(pozo).strip()),
-                                        line=dict(color="black", width=0.8)
-                                    ),
-                                    customdata=dfi_api[["POZO", "FUENTE"]],
-                                    hovertemplate=
-                                        f"<b>Terminación: {pozo}</b><br>" +
-                                        "<b>Pozo:</b> %{customdata[0]}<br>" +
-                                        "<b>Fuente:</b> %{customdata[1]}<br>" +
-                                        hover_x + "<br>" +
-                                        "°API: %{y:,.2f}<extra></extra>"
-                                )
-                            )
-
-                        fig_api.update_layout(
-                            title=dict(
-                                text="<b>Densidad °API por pozo</b>",
-                                x=0.02,
-                                xanchor="left",
-                                font=dict(size=20, family="Arial Black", color="#111827")
-                            ),
-                            template="plotly_white",
-                            hovermode="x unified",
-                            height=450,
-                            plot_bgcolor="#F8F8FF",
-                            paper_bgcolor="white",
-                            font=dict(family="Arial", size=13, color="#111827"),
-                            margin=dict(l=70, r=40, t=90, b=70),
-                            legend=dict(
-                                orientation="h",
-                                yanchor="bottom",
-                                y=1.02,
-                                xanchor="center",
-                                x=0.5,
-                                font=dict(size=14, family="Arial", color="#111827"),
-                                bgcolor="rgba(255,255,255,0.8)",
-                                bordercolor="#D1D5DB",
-                                borderwidth=1
+                        fig_api.add_trace(
+                            go.Scatter(
+                                x=x_values,
+                                y=dfi_api["API"],
+                                mode="markers",
+                                name=f"{pozo} - °API",
+                                marker=dict(
+                                    size=8,
+                                    symbol="circle",
+                                    color=color_por_pozo_comp.get(str(pozo).strip()),
+                                    line=dict(color="black", width=0.8)
+                                ),
+                                customdata=dfi_api[["POZO", "FUENTE"]],
+                                hovertemplate=
+                                    f"<b>Terminación: {pozo}</b><br>" +
+                                    "<b>Pozo:</b> %{customdata[0]}<br>" +
+                                    "<b>Fuente:</b> %{customdata[1]}<br>" +
+                                    hover_x + "<br>" +
+                                    "°API: %{y:,.2f}<extra></extra>"
                             )
                         )
 
-                        fig_api.update_xaxes(
-                            title_text=f"<b>{x_title}</b>",
-                            tickformat="%d/%m/%Y" if not normalizar_tiempo else None,
-                            showgrid=True,
-                            gridcolor="#E5E7EB",
-                            gridwidth=0.7,
-                            zeroline=False,
-                            showline=True,
-                            linewidth=1.2,
-                            linecolor="#111827",
-                            mirror=True,
-                            ticks="outside",
-                            tickfont=dict(size=18, color="#111827"),
-                            title=dict(
-                                text=f"<b>{x_title}</b>",
-                                font=dict(size=18, color="#374151")
-                            ),
-                            rangeslider=dict(visible=False)
+                    fig_api.update_layout(
+                        title=dict(
+                            text="<b>Densidad °API por pozo</b>",
+                            x=0.02,
+                            xanchor="left",
+                            font=dict(size=20, family="Arial Black", color="#111827")
+                        ),
+                        template="plotly_white",
+                        hovermode="x unified",
+                        height=450,
+                        plot_bgcolor="#F8F8FF",
+                        paper_bgcolor="white",
+                        font=dict(family="Arial", size=13, color="#111827"),
+                        margin=dict(l=70, r=40, t=90, b=70),
+                        legend=dict(
+                            orientation="h",
+                            yanchor="bottom",
+                            y=1.02,
+                            xanchor="center",
+                            x=0.5,
+                            font=dict(size=14, family="Arial", color="#111827"),
+                            bgcolor="rgba(255,255,255,0.8)",
+                            bordercolor="#D1D5DB",
+                            borderwidth=1
                         )
+                    )
 
-                        fig_api.update_yaxes(
-                            title_text="<b>Densidad °API</b>",
-                            showgrid=True,
-                            gridcolor="#E5E7EB",
-                            gridwidth=0.7,
-                            zeroline=False,
-                            separatethousands=True,
-                            showline=True,
-                            linewidth=1.2,
-                            linecolor="#111827",
-                            mirror=True,
-                            ticks="outside",
-                            tickfont=dict(size=18, color="#111827"),
-                            title=dict(
-                                text="<b>Densidad °API</b>",
-                                font=dict(size=18, color="#374151")
-                            )
+                    fig_api.update_xaxes(
+                        title_text=f"<b>{x_title}</b>",
+                        tickformat="%d/%m/%Y" if not normalizar_tiempo else None,
+                        showgrid=True,
+                        gridcolor="#E5E7EB",
+                        gridwidth=0.7,
+                        zeroline=False,
+                        showline=True,
+                        linewidth=1.2,
+                        linecolor="#111827",
+                        mirror=True,
+                        ticks="outside",
+                        tickfont=dict(size=18, color="#111827"),
+                        title=dict(
+                            text=f"<b>{x_title}</b>",
+                            font=dict(size=18, color="#374151")
+                        ),
+                        rangeslider=dict(visible=False)
+                    )
+
+                    fig_api.update_yaxes(
+                        title_text="<b>Densidad °API</b>",
+                        showgrid=True,
+                        gridcolor="#E5E7EB",
+                        gridwidth=0.7,
+                        zeroline=False,
+                        separatethousands=True,
+                        showline=True,
+                        linewidth=1.2,
+                        linecolor="#111827",
+                        mirror=True,
+                        ticks="outside",
+                        tickfont=dict(size=18, color="#111827"),
+                        title=dict(
+                            text="<b>Densidad °API</b>",
+                            font=dict(size=18, color="#374151")
                         )
+                    )
 
-                        if not normalizar_tiempo:
-                            fig_api.update_xaxes(range=list(rango_fechas_comp))
+                    if not normalizar_tiempo:
+                        fig_api.update_xaxes(range=list(rango_fechas_comp))
 
-                        st.plotly_chart(fig_api, use_container_width=True)
-                else:
-                    st.info("No hay datos de salinidad para los pozos seleccionados.")
+                    st.plotly_chart(fig_api, use_container_width=True)
+                if salinidad_comp.empty and api_comp.empty:
+                    st.info("No hay muestreos de salinidad ni de densidad API para los pozos seleccionados.")
             else:
                 pass
 
