@@ -4241,13 +4241,13 @@ def mapa_burbujas(
     localizaciones_mapa = pd.DataFrame()
     filtro_localizaciones = "Ninguno"
 
-    revision_loc_campana = None
-    if forzar_campanas_global:
+    revision_localizaciones = None
+    if es_modulo_mapas or forzar_campanas_global:
         stat_loc = Path(ruta_db).stat()
-        revision_loc_campana = (stat_loc.st_mtime_ns, stat_loc.st_size)
+        revision_localizaciones = (stat_loc.st_mtime_ns, stat_loc.st_size)
 
     def preparar_localizaciones_burbujas(tipo_localizaciones):
-        loc = load_localizaciones(revision_loc_campana)
+        loc = load_localizaciones(revision_localizaciones)
 
         if loc.empty:
             return pd.DataFrame()
@@ -4675,7 +4675,7 @@ def mapa_burbujas(
                         key="mostrar_localizaciones_126_campanas",
                         help="Mostrar las localizaciones con año en la columna Ano del plan de desarrollo."
                     )
-                localizaciones_campana_disponibles = load_localizaciones(revision_loc_campana)
+                localizaciones_campana_disponibles = load_localizaciones(revision_localizaciones)
                 if not localizaciones_campana_disponibles.empty:
                     localizaciones_campana_disponibles = localizaciones_campana_disponibles[
                         localizaciones_campana_disponibles["YACIMIENTO"].astype(str).str.upper().str.strip()
@@ -4887,7 +4887,7 @@ def mapa_burbujas(
                         help="Localizaciones con año registrado en el plan de desarrollo."
                     )
 
-                localizaciones_anios_disponibles = load_localizaciones()
+                localizaciones_anios_disponibles = load_localizaciones(revision_localizaciones)
                 if not localizaciones_anios_disponibles.empty and not ver_todos_campo:
                     localizaciones_anios_disponibles = localizaciones_anios_disponibles[
                         localizaciones_anios_disponibles["YACIMIENTO"].astype(str).str.upper().str.strip()
@@ -5220,7 +5220,7 @@ def mapa_burbujas(
             localizaciones_mapa = pd.concat(capas_localizaciones, ignore_index=True).drop_duplicates()
 
     if anios_localizaciones_sel:
-        localizaciones_por_anio = load_localizaciones(revision_loc_campana)
+        localizaciones_por_anio = load_localizaciones(revision_localizaciones)
         if not localizaciones_por_anio.empty:
             if ver_campanas_global and not ver_rma_global:
                 yacs_localizaciones_activos = {
