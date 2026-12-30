@@ -158,7 +158,7 @@ def history_plot(data,column,title,unit,wells,plot,colors,semilog=False,monthly=
             g['TERMINACION']=well
         parts.append(g)
     d=pd.concat(parts,ignore_index=True) if parts else pd.DataFrame(columns=['TERMINACION','FECHA',column])
-    fig=plot(d,column,title,unit,wells,semilog=semilog,normalizar_tiempo=False,rango_fechas=bounds)
+    fig=plot(d,column,title,unit,wells,colores_por_pozo=colors,semilog=semilog,normalizar_tiempo=False,rango_fechas=bounds)
     for trace in fig.data:
         g=d[d.TERMINACION.eq(trace.name)].sort_values('FECHA')
         if g.empty:continue
@@ -369,12 +369,12 @@ def show(raw,coord,calculate,plot,load_pressure,load_salinity,load_labs):
     raw=raw.dropna(subset=['FECHA'])
     with st.container(border=True):
         a, b, c = st.columns([1, 3, 1])
-        yac = a.selectbox('Yacimiento', sorted(raw.YACIMIENTO.unique()), key='waterflood_yac')
+        yac = a.selectbox('Yacimiento', sorted(raw.YACIMIENTO.unique()), key='waterflood_yac', bind='query-params')
         field = raw[raw.YACIMIENTO.eq(yac)]
         available = sorted(field.TERMINACION.unique())
         wells = b.multiselect('Pozos a analizar', available, default=available[:1],
-                              key='waterflood_wells_' + yac)
-        labels = c.toggle('Nombres en el mapa', value=True, key='waterflood_labels')
+                              key='waterflood_wells_' + yac, bind='query-params')
+        labels = c.toggle('Nombres en el mapa', value=True, key='waterflood_labels', bind='query-params')
         if not wells:
             st.info('Selecciona uno o más pozos para ver su mapa e historia.')
             return
@@ -411,7 +411,7 @@ def show(raw,coord,calculate,plot,load_pressure,load_salinity,load_labs):
         chosen = st.multiselect(
             'Variables del dashboard', list(VARIABLES),
             default=['Inyección', 'Aceite', 'Agua', 'Corte de agua', 'Presión', 'Agua laboratorio'],
-            key='waterflood_vars',
+            key='waterflood_vars', bind='query-params',
         )
     if duplicate.any():
         st.warning(f'{int(duplicate.sum())} registros pertenecen a meses duplicados; se excluyen para evitar sumar o elegir datos ambiguos.')
@@ -429,11 +429,11 @@ def show(raw,coord,calculate,plot,load_pressure,load_salinity,load_labs):
     lo,hi=all_dates.min().date(),all_dates.max().date()
     with st.container(border=True):
         a,b=st.columns([2,1])
-        dates=a.date_input('Periodo de análisis',value=(lo,hi),min_value=lo,max_value=hi,key='waterflood_dates_'+yac+'_'+'_'.join(wells))
-        semilog=b.toggle('Escala semilogarítmica',key='waterflood_log')
+        dates=a.date_input('Periodo de análisis',value=(lo,hi),min_value=lo,max_value=hi,key='waterflood_dates_'+yac, bind='query-params')
+        semilog=b.toggle('Escala semilogarítmica',key='waterflood_log', bind='query-params')
     overlay_oil=False
     if 'Aceite' in chosen:
-        overlay_oil=st.toggle('Ver inyecci\u00f3n por pozo junto al aceite',value=True,key='waterflood_oil_injection')
+        overlay_oil=st.toggle('Ver inyecci\u00f3n por pozo junto al aceite',value=True,key='waterflood_oil_injection', bind='query-params')
     if len(dates)!=2:st.info('Elige la fecha inicial y final.');return
     start,end=map(pd.Timestamp,dates);end_exclusive=end+pd.Timedelta(days=1)
     filtered=data[data.FECHA.ge(start)&data.FECHA.lt(end_exclusive)]
