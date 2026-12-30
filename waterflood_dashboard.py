@@ -1,4 +1,6 @@
 """Dashboard de historia observada; utiliza lectores y gráficos de la aplicación."""
+from inspect import signature
+
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -158,7 +160,10 @@ def history_plot(data,column,title,unit,wells,plot,colors,semilog=False,monthly=
             g['TERMINACION']=well
         parts.append(g)
     d=pd.concat(parts,ignore_index=True) if parts else pd.DataFrame(columns=['TERMINACION','FECHA',column])
-    fig=plot(d,column,title,unit,wells,colores_por_pozo=colors,semilog=semilog,normalizar_tiempo=False,rango_fechas=bounds)
+    opciones = dict(semilog=semilog, normalizar_tiempo=False, rango_fechas=bounds)
+    if "colores_por_pozo" in signature(plot).parameters:
+        opciones["colores_por_pozo"] = colors
+    fig = plot(d, column, title, unit, wells, **opciones)
     for trace in fig.data:
         g=d[d.TERMINACION.eq(trace.name)].sort_values('FECHA')
         if g.empty:continue
