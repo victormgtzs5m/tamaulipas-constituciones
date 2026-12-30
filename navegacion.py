@@ -2,7 +2,7 @@
 import streamlit as st
 from streamlit.components.v2 import component
 
-VERSION_MENU = 5
+VERSION_MENU = 7
 
 GRUPOS = [
     ("Producci\u00f3n por pozo", ["Producci\u00f3n por pozo"]),
@@ -17,7 +17,7 @@ GRUPOS = [
     ("Inyecci\u00f3n", ["Inyecci\u00f3n"]),
     ("Reservas", ["Reservas"]),
     ("Pron\u00f3stico", ["Pron\u00f3stico", "Type Curve"]),
-    ("An\u00e1lisis", ["RGA por yacimiento", "Screening Pozos", "Waterflood", "Fracturamiento", "Agua Lab"]),
+    ("An\u00e1lisis", ["RGA por yacimiento", "Screening Pozos", "Waterflood", "Conectividad de inyección", "Fracturamiento", "Agua Lab"]),
 ]
 
 CSS = """
@@ -194,10 +194,21 @@ def renderizar_menu():
     actual = st.session_state.get("vista_principal", st.query_params.get("modulo"))
     if actual not in opciones:
         actual = opciones[0]
-    resultado = _menu(
-        key="menu_modulos", data={"groups": GRUPOS, "active": actual},
-        on_selected_change=lambda: None,
-    )
+    st.html("""
+        <style>
+        .st-key-navegacion_fija,
+        [data-testid="stLayoutWrapper"]:has(> .st-key-navegacion_fija) {
+            position: sticky;
+            top: 3.75rem;
+            z-index: 100;
+        }
+        </style>
+    """)
+    with st.container(key="navegacion_fija"):
+        resultado = _menu(
+            key="menu_modulos", data={"groups": GRUPOS, "active": actual},
+            on_selected_change=lambda: None,
+        )
     if resultado.selected in opciones and resultado.selected != actual:
         seleccionar_modulo(resultado.selected)
         st.rerun()
