@@ -2303,7 +2303,7 @@ def load_seguimiento_actividades(cache_version=2, preferir_local=False, historia
     return seguimiento.sort_values(["POZO", "TERMINACION", "FECHA", "ACTIVIDAD"]).reset_index(drop=True)
 
 @st.cache_data(ttl=300, show_spinner=False)
-def load_salinidad(cache_version=20261013) -> pd.DataFrame:
+def load_salinidad(cache_version=20261013, revision_local=None) -> pd.DataFrame:
     columnas_salida = [
         "TERMINACION", "POZO", "YACIMIENTO", "FECHA MUESTREO",
         "SALINIDAD_PPM", "DENSIDAD", "API", "FUENTE"
@@ -2429,24 +2429,33 @@ def load_salinidad(cache_version=20261013) -> pd.DataFrame:
 
         return datos[columnas_salida]
 
-    try:
-        # El parámetro de versión evita que GitHub/CDN entregue una revisión
-        # anterior del Excel después de actualizarlo en el repositorio.
-        url_salinidad_actual = f"{URL_SALINIDAD}?v={cache_version}"
-        with urllib.request.urlopen(url_salinidad_actual, timeout=30) as resp:
-            contenido_bytes = resp.read()
-
-        excel_salinidad = pd.ExcelFile(BytesIO(contenido_bytes))
-    except Exception as exc:
-        local = Path(__file__).resolve().parent / "Salinidad.xlsx"
-        if not local.is_file():
-            st.warning(f"No se pudo cargar Salinidad.xlsx desde GitHub: {exc}")
+    local = Path(__file__).resolve().parent / "Salinidad.xlsx"
+    if revision_local is not None:
+        try:
+            contenido_bytes = local.read_bytes()
+            excel_salinidad = pd.ExcelFile(BytesIO(contenido_bytes))
+        except (OSError, ValueError) as exc:
+            st.warning(f"No se pudo leer Salinidad.xlsx del proyecto: {exc}")
             return pd.DataFrame(columns=columnas_salida)
-        contenido_bytes = local.read_bytes()
-        excel_salinidad = pd.ExcelFile(BytesIO(contenido_bytes))
         origen_salinidad = str(local)
     else:
-        origen_salinidad = URL_SALINIDAD
+        try:
+            # El parámetro de versión evita que GitHub/CDN entregue una revisión
+            # anterior del Excel después de actualizarlo en el repositorio.
+            url_salinidad_actual = f"{URL_SALINIDAD}?v={cache_version}"
+            with urllib.request.urlopen(url_salinidad_actual, timeout=30) as resp:
+                contenido_bytes = resp.read()
+
+            excel_salinidad = pd.ExcelFile(BytesIO(contenido_bytes))
+        except Exception as exc:
+            if not local.is_file():
+                st.warning(f"No se pudo cargar Salinidad.xlsx desde GitHub: {exc}")
+                return pd.DataFrame(columns=columnas_salida)
+            contenido_bytes = local.read_bytes()
+            excel_salinidad = pd.ExcelFile(BytesIO(contenido_bytes))
+            origen_salinidad = str(local)
+        else:
+            origen_salinidad = URL_SALINIDAD
 
     salinidad = []
     for hoja, fuente in [("Aceite", "Aceite"), ("Stiff", "Stiff")]:
@@ -2839,6 +2848,46 @@ def seleccionar_presiones_mapa(
         })
 
     return pd.DataFrame(salida)
+
+
+def nombre_corto_pozo_api(nombres, terminaciones):
+    nombres = nombres.astype("string").str.strip()
+    prefijos = (
+        (r"^(?:CONSTITUCIONES|CONST|C)[ _-]*(\d+[A-Z]*)$", "C"),
+        (r"^(?:TAMAULIPAS|TMLP|T)[ _-]*(\d+[A-Z]*)$", "T"),
+        (r"^(?:CHAMPAYAN|CH)[ _-]*(\d+[A-Z]*)$", "CH"),
+    )
+    clave = nombres.str.upper()
+    term = terminaciones.astype("string").str.upper().str.strip().str.replace(r"_[A-Z]+$", "", regex=True)
+    salida = nombres.fillna(terminaciones)
+    for patron, prefijo in prefijos:
+        numero = clave.str.extract(patron, expand=False).fillna(term.str.extract(patron, expand=False))
+        salida = salida.where(numero.isna(), prefijo + "-" + numero)
+    return salida
+
+
+def preparar_historial_api_mapa(muestras, coord, yacimiento, x_col, y_col):
+    yac = str(yacimiento).strip().upper()
+    datos = muestras.loc[muestras["YACIMIENTO"].astype(str).str.strip().str.upper().eq(yac)].copy()
+    datos["API"] = pd.to_numeric(datos["API"], errors="coerce")
+    datos["FECHA MUESTREO"] = pd.to_datetime(datos["FECHA MUESTREO"], errors="coerce")
+    datos = datos.loc[np.isfinite(datos["API"])].dropna(subset=["FECHA MUESTREO"])
+    datos["POZO"] = nombre_corto_pozo_api(datos["POZO"], datos["TERMINACION"])
+    datos["CLAVE_API"] = normalizar_clave_texto(datos["TERMINACION"])
+
+    columnas = [COL_POZO, "CIMA X UTM", "CIMA Y UTM", "FONDO X UTM", "FONDO Y UTM"]
+    posiciones = coord.loc[coord[COL_YAC].astype(str).str.strip().str.upper().eq(yac)].reindex(columns=columnas).copy()
+    for columna in columnas[1:]:
+        posiciones[columna] = pd.to_numeric(posiciones[columna], errors="coerce").where(lambda v: v.gt(0))
+    cima = posiciones[["CIMA X UTM", "CIMA Y UTM"]].notna().all(axis=1)
+    posiciones[x_col] = posiciones["CIMA X UTM"].where(cima, posiciones["FONDO X UTM"])
+    posiciones[y_col] = posiciones["CIMA Y UTM"].where(cima, posiciones["FONDO Y UTM"])
+    posiciones["CLAVE_API"] = normalizar_clave_texto(posiciones[COL_POZO])
+    posiciones = posiciones.dropna(subset=[x_col, y_col]).drop_duplicates("CLAVE_API")
+    return (
+        datos.merge(posiciones[["CLAVE_API", x_col, y_col]], on="CLAVE_API", how="left")
+        .sort_values(["FECHA MUESTREO", "POZO"], ascending=[False, True])
+    )
 
 
 def seleccionar_muestras_aceite_mapa(
@@ -4747,7 +4796,21 @@ def mapa_burbujas(
                     )
 
                     if mostrar_salinidad_kriging or mostrar_api_kriging:
-                        muestras_aceite_yac_mapa = load_salinidad()
+                        revision_api = None
+                        if es_modulo_mapas and mostrar_api_kriging:
+                            archivo_api = Path(__file__).resolve().parent / "Salinidad.xlsx"
+                            if archivo_api.is_file():
+                                stat_api = archivo_api.stat()
+                                revision_api = (stat_api.st_mtime_ns, stat_api.st_size)
+                        muestras_aceite_yac_mapa = load_salinidad(revision_local=revision_api)
+                        if es_modulo_mapas and mostrar_api_kriging and not muestras_aceite_yac_mapa.empty:
+                            # Exclusion temporal para la interpretacion del mapa KTIA.
+                            omitir_api = (
+                                muestras_aceite_yac_mapa["TERMINACION"].str.upper().eq("CONST_1152_KTIA")
+                                & muestras_aceite_yac_mapa["FECHA MUESTREO"].dt.normalize().eq(pd.Timestamp("2024-03-11"))
+                                & muestras_aceite_yac_mapa["API"].eq(24.84)
+                            )
+                            muestras_aceite_yac_mapa.loc[omitir_api, "API"] = np.nan
                         if not muestras_aceite_yac_mapa.empty:
                             fuentes_mapa = []
                             if mostrar_salinidad_kriging:
@@ -4755,9 +4818,9 @@ def mapa_burbujas(
                                     muestras_aceite_yac_mapa, "SALINIDAD_PPM"
                                 ))
                             if mostrar_api_kriging:
-                                fuentes_mapa.append(preparar_muestras_variable_mapa(
-                                    muestras_aceite_yac_mapa, "API"
-                                ))
+                                api_fuente = (muestras_aceite_yac_mapa.dropna(subset=["API"]) if es_modulo_mapas
+                                              else preparar_muestras_variable_mapa(muestras_aceite_yac_mapa, "API"))
+                                fuentes_mapa.append(api_fuente)
                             muestras_aceite_yac_mapa = pd.concat(fuentes_mapa).drop_duplicates()
                             muestras_aceite_yac_mapa = muestras_aceite_yac_mapa[
                                 muestras_aceite_yac_mapa["YACIMIENTO"].astype(str).str.upper().str.strip()
@@ -4779,7 +4842,10 @@ def mapa_burbujas(
                         fechas_muestras_validas = pd.to_datetime(
                             muestras_aceite_yac_mapa["FECHA MUESTREO"], errors="coerce"
                         ).dropna()
-                        if not fechas_muestras_validas.empty:
+                        if es_modulo_mapas and mostrar_api_kriging:
+                            tipo_mapa = "Mapa Burbujas"
+                        usar_superficie = mostrar_salinidad_kriging or not es_modulo_mapas
+                        if usar_superficie and not fechas_muestras_validas.empty:
                             fecha_ref_muestras_mapa = st.date_input(
                                 "Fecha referencia de muestras",
                                 value=fechas_muestras_validas.max().date(),
@@ -4791,7 +4857,7 @@ def mapa_burbujas(
                             # solamente la variable local para no modificar el estado del
                             # widget durante la misma ejecución de Streamlit.
                             tipo_mapa = "Mapa Burbujas"
-                            st.caption("Última muestra disponible · promedio de los 30 días anteriores · ventana de 7 años")
+                            st.caption("Superficie interpolada: última muestra disponible · promedio de los 30 días anteriores · ventana de 7 años")
                             if mostrar_salinidad_kriging:
                                 st.caption("Salinidad: Aceite + Stiff; última medición válida por terminación.")
 
@@ -5258,6 +5324,24 @@ def mapa_burbujas(
 
     lineas_2d_render = simplificar_lineas_2d_render(lineas_2d_mapa) if not lineas_2d_mapa.empty else lineas_2d_mapa
 
+    api_mapa_activo = es_modulo_mapas and mostrar_api_kriging
+    pvt_api_mapa = pd.DataFrame()
+    if api_mapa_activo and str(yac_mapa).strip().upper() == "KTIA":
+        # Referencias de la tabla PVT de KTIA proporcionada por el usuario.
+        pvt = pd.DataFrame([
+            ("TMLP_11_KTIA", "T-11", "1956-11-16", 22.7, .8240),
+            ("TMLP_32_KTIA", "T-32", "1957-07-31", 15.7, .9090),
+            ("TMLP_184_KTIA", "T-184", "1975-09-01", 14.4, .9065),
+            ("CONST_167_KTIA", "C-167", "1977-01-18", 20.7, .8427),
+        ], columns=["TERMINACION", "POZO", "FECHA MUESTREO", "API", "DENSIDAD_PB"])
+        pvt["YACIMIENTO"] = "KTIA"
+        pvt_api_mapa = preparar_historial_api_mapa(pvt, coord, yac_mapa, x_col, y_col)
+        pvt_api_mapa = pvt_api_mapa.dropna(subset=[x_col, y_col])
+
+    historial_api_mapa = pd.DataFrame()
+    if es_modulo_mapas and mostrar_api_kriging and not muestras_aceite_yac_mapa.empty:
+        historial_api_mapa = preparar_historial_api_mapa(muestras_aceite_yac_mapa, coord, yac_mapa, x_col, y_col)
+
     capas_muestras_kriging = []
     conteos_muestras_kriging = {}
     if (
@@ -5273,7 +5357,7 @@ def mapa_burbujas(
         variables_muestras = []
         if mostrar_salinidad_kriging:
             variables_muestras.append(("SALINIDAD_PPM", "Salinidad", "ppm", "Turbo"))
-        if mostrar_api_kriging:
+        if mostrar_api_kriging and not api_mapa_activo:
             variables_muestras.append(("API", "Densidad °API", "°API", "Turbo"))
 
         for col_muestra, nombre_muestra, unidad_muestra, escala_muestra in variables_muestras:
@@ -5410,9 +5494,15 @@ def mapa_burbujas(
             ("Pozos Kriging Salinidad", conteos_muestras_kriging.get("Salinidad", 0), "#DC2626")
         )
     if mostrar_api_kriging:
-        contadores_mapa.append(
-            ("Pozos Kriging API", conteos_muestras_kriging.get("Densidad °API", 0), "#7C3AED")
-        )
+        total_api = conteos_muestras_kriging.get("Densidad °API", 0)
+        titulo_api = "Pozos Kriging API"
+        if es_modulo_mapas:
+            titulo_api = "Pozos con °API en el mapa"
+            total_api = (
+                historial_api_mapa.dropna(subset=[x_col, y_col])["POZO"].nunique()
+                if not historial_api_mapa.empty else 0
+            )
+        contadores_mapa.append((titulo_api, total_api, "#7C3AED"))
     if mostrar_presion_campana_kriging:
         contadores_mapa.append(
             ("Pozos Kriging Presión", conteos_muestras_kriging.get("Presión", 0), "#DC2626")
@@ -6975,16 +7065,20 @@ def mapa_burbujas(
     # después, coloreados por el valor de la muestra.
     if mostrar_salinidad_kriging or mostrar_api_kriging:
         pozos_base_muestras = mapa.dropna(subset=[x_col, y_col]).drop_duplicates(subset=[COL_POZO])
+        nombres_base = pozos_base_muestras[COL_POZO]
+        if api_mapa_activo:
+            nombres_base = nombre_corto_pozo_api(pozos_base_muestras["POZO"], pozos_base_muestras[COL_POZO])
+        etiquetar_base = mostrar_nombres and not api_mapa_activo
         fig.add_trace(go.Scatter(
             x=pozos_base_muestras[x_col],
             y=pozos_base_muestras[y_col],
-            mode="markers+text" if mostrar_nombres else "markers",
-            text=pozos_base_muestras[COL_POZO] if mostrar_nombres else None,
+            mode="markers+text" if etiquetar_base else "markers",
+            text=nombres_base if etiquetar_base else None,
             textposition="top center",
             textfont=dict(size=10, color=color_nombre_pozo, family="Arial"),
             marker=dict(size=5 if es_modulo_mapas else 7, color="#D1D5DB", line=dict(color="#4B5563", width=1)),
             name="Pozos del yacimiento",
-            customdata=pozos_base_muestras[[COL_POZO, COL_YAC]],
+            customdata=np.column_stack([nombres_base, pozos_base_muestras[COL_YAC]]),
             hovertemplate=(
                 "<b>Pozo:</b> %{customdata[0]}<br>"
                 "<b>Yacimiento:</b> %{customdata[1]}<extra></extra>"
@@ -6993,6 +7087,7 @@ def mapa_burbujas(
 
     for idx_capa, (nombre_muestra, unidad_muestra, escala_muestra, resultado_muestra) in enumerate(capas_muestras_kriging):
         xi_m, yi_m, zi_m, datos_m, zmin_m, zmax_m, _ = resultado_muestra
+        superficie_api = api_mapa_activo and nombre_muestra == "Densidad °API"
         fig.add_trace(go.Contour(
             x=xi_m,
             y=yi_m,
@@ -7000,6 +7095,7 @@ def mapa_burbujas(
             zmin=zmin_m,
             zmax=zmax_m,
             colorscale=escala_muestra,
+            coloraxis="coloraxis" if superficie_api else None,
             opacity=0.72,
             contours=(
                 dict(coloring="fill", showlines=True, showlabels=True,
@@ -7018,6 +7114,8 @@ def mapa_burbujas(
                 f"<b>{nombre_muestra}:</b> %{{z:,.3f}} {unidad_muestra}<extra></extra>"
             )
         ))
+        if es_modulo_mapas and nombre_muestra == "Densidad °API":
+            continue
         fig.add_trace(go.Scatter(
             x=datos_m[x_col],
             y=datos_m[y_col],
@@ -7045,6 +7143,57 @@ def mapa_burbujas(
                 "<extra></extra>"
             )
         ))
+
+    if api_mapa_activo:
+        valores_escala_api = []
+        if not historial_api_mapa.empty:
+            visibles_api = historial_api_mapa.dropna(subset=[x_col, y_col]).copy()
+            visibles_api["LECTURA"] = visibles_api["FECHA MUESTREO"].dt.strftime("%d/%m/%Y") + " · " + visibles_api["API"].map(
+                lambda valor: f"{valor:.2f} °API"
+            )
+            detalle_api = visibles_api.groupby("CLAVE_API", sort=False)["LECTURA"].agg("<br>".join)
+            puntos_api = visibles_api.drop_duplicates("CLAVE_API")
+            if not puntos_api.empty:
+                valores_escala_api.extend(puntos_api["API"])
+                fig.add_trace(go.Scatter(
+                    x=puntos_api[x_col], y=puntos_api[y_col],
+                    mode="markers+text" if mostrar_nombres else "markers",
+                    text=puntos_api["POZO"] if mostrar_nombres else None, textposition="top center",
+                    textfont=dict(size=10, color=color_nombre_pozo),
+                    name="Muestras de densidad °API",
+                    zorder=2,
+                    marker=dict(size=7, color=puntos_api["API"], coloraxis="coloraxis",
+                                line=dict(color="#334155", width=1)),
+                    customdata=np.column_stack([puntos_api["POZO"], puntos_api["CLAVE_API"].map(detalle_api)]),
+                    hovertemplate="<b>%{customdata[0]}</b><br>%{customdata[1]}<extra></extra>",
+                ))
+        if not pvt_api_mapa.empty:
+            valores_escala_api.extend(pvt_api_mapa["API"])
+            fig.add_trace(go.Scatter(
+                x=pvt_api_mapa[x_col], y=pvt_api_mapa[y_col],
+                mode="markers+text" if mostrar_nombres else "markers",
+                text=pvt_api_mapa["POZO"] if mostrar_nombres else None, textposition="bottom center",
+                textfont=dict(size=10, color=color_nombre_pozo), name="Referencias PVT",
+                zorder=3,
+                marker=dict(size=9, symbol="x", color=pvt_api_mapa["API"],
+                            coloraxis="coloraxis", line=dict(color="#334155", width=1)),
+                customdata=pvt_api_mapa[["POZO", "FECHA MUESTREO", "API", "DENSIDAD_PB"]].to_numpy(),
+                hovertemplate=(
+                    "<b>%{customdata[0]} · PVT</b><br>"
+                    "Muestreo: %{customdata[1]|%d/%m/%Y}<br>"
+                    "Gravedad: %{customdata[2]:.1f} °API<br>"
+                    "Densidad a Pb: %{customdata[3]:.4f} g/cm³<extra></extra>"
+                ),
+            ))
+        if valores_escala_api:
+            minimo, maximo = min(valores_escala_api), max(valores_escala_api)
+            if minimo == maximo:
+                minimo, maximo = minimo - .5, maximo + .5
+            fig.update_layout(coloraxis=dict(
+                colorscale="Turbo", cmin=minimo, cmax=maximo,
+                colorbar=dict(title=dict(text="Densidad [°API]"), thickness=14,
+                              x=1.12 if mostrar_salinidad_kriging else 1.02),
+            ))
 
     # =====================================================
     # MAPA GRID CON KRIGING
@@ -8594,6 +8743,16 @@ def mapa_burbujas(
         }
     )
 
+    if not historial_api_mapa.empty:
+        with salida_mapa_burbujas:
+            with st.expander(f"Muestreos de densidad °API · {len(historial_api_mapa)} registros"):
+                tabla_api = historial_api_mapa[["POZO", "TERMINACION", "FECHA MUESTREO", "API", "FUENTE"]].copy()
+                tabla_api["Ubicación"] = np.where(historial_api_mapa[x_col].notna(), "En mapa", "Sin coordenadas")
+                st.dataframe(
+                    tabla_api, hide_index=True, width="stretch",
+                    column_config={"FECHA MUESTREO": st.column_config.DateColumn("Fecha de muestreo", format="DD/MM/YYYY"),
+                                   "API": st.column_config.NumberColumn("°API", format="%.2f")},
+                )
     mostrar_tabla_pozos_mapa(mapa)
 ####Termina Mapa Burbujas
 
@@ -16559,7 +16718,16 @@ elif vista == "Comparativa por pozo":
                 ].copy()
                 fechas_rango_comp.append(pd.to_datetime(pres_comp_rango["FECHA"], errors="coerce"))
 
-            salinidad_comp_rango = load_salinidad() if mostrar_salinidad_comp else pd.DataFrame()
+            salinidad_comp_rango = pd.DataFrame()
+            if mostrar_salinidad_comp:
+                archivo_sal = Path(__file__).resolve().parent / "Salinidad.xlsx"
+                try:
+                    stat_sal = archivo_sal.stat()
+                except FileNotFoundError:
+                    revision_sal = None
+                else:
+                    revision_sal = (stat_sal.st_mtime_ns, stat_sal.st_size)
+                salinidad_comp_rango = load_salinidad(revision_local=revision_sal)
             if not salinidad_comp_rango.empty:
                 claves_sal_term_rango = normalizar_clave_texto(salinidad_comp_rango["TERMINACION"])
                 claves_sal_pozo_rango = normalizar_clave_texto(salinidad_comp_rango["POZO"])
@@ -17077,20 +17245,9 @@ elif vista == "Comparativa por pozo":
             # =========================
             # 6. COMPARATIVO SALINIDAD
             # =========================
-            salinidad_comp = load_salinidad() if mostrar_salinidad_comp else pd.DataFrame()
+            salinidad_comp = salinidad_comp_rango
 
             if not salinidad_comp.empty:
-                claves_sal_terminacion = normalizar_clave_texto(salinidad_comp["TERMINACION"])
-                claves_sal_pozo = normalizar_clave_texto(salinidad_comp["POZO"])
-                claves_pozos_sel_sal = set(
-                    normalizar_clave_texto(pd.Series(pozos_sel_comp)).tolist()
-                )
-
-                salinidad_comp = salinidad_comp[
-                    claves_sal_terminacion.isin(claves_pozos_sel_sal) |
-                    claves_sal_pozo.isin(claves_pozos_sel_sal)
-                ].copy()
-
                 salinidad_comp["FECHA MUESTREO"] = pd.to_datetime(
                     salinidad_comp["FECHA MUESTREO"],
                     errors="coerce"
