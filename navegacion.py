@@ -2,14 +2,14 @@
 import streamlit as st
 from streamlit.components.v2 import component
 
-VERSION_MENU = 7
+VERSION_MENU = 9
 
 GRUPOS = [
     ("Producci\u00f3n por pozo", ["Producci\u00f3n por pozo"]),
     ("Comparativa por pozo", ["Comparativa por pozo"]),
     ("Mapas", ["Mapas", "Modo Animado"]),
     ("Campa\u00f1as 2011-2020", ["Campa\u00f1as 2011-2020"]),
-    ("RMA 2011-2020", ["RMA 2011-2020"]),
+    ("Análisis RMA", ["RMA 2011-2020"]),
     ("Operaci\u00f3n Campo", ["Operaci\u00f3n Campo"]),
     ("Producci\u00f3n Campo", ["Producci\u00f3n Campo"]),
     ("Presiones", ["Presiones"]),
@@ -17,7 +17,7 @@ GRUPOS = [
     ("Inyecci\u00f3n", ["Inyecci\u00f3n"]),
     ("Reservas", ["Reservas"]),
     ("Pron\u00f3stico", ["Pron\u00f3stico", "Type Curve"]),
-    ("An\u00e1lisis", ["RGA por yacimiento", "Screening Pozos", "Waterflood", "Conectividad de inyección", "Fracturamiento", "Agua Lab"]),
+    ("An\u00e1lisis", ["RGA por yacimiento", "Screening Pozos", "Waterflood", "Conectividad de inyección", "Fracturamiento", "Agua Lab", "Documentación"]),
 ]
 
 CSS = """
@@ -192,6 +192,8 @@ def seleccionar_modulo(modulo):
 def renderizar_menu():
     opciones = [opcion for _, grupo in GRUPOS for opcion in grupo]
     actual = st.session_state.get("vista_principal", st.query_params.get("modulo"))
+    if actual == "Avance RMA":
+        actual = "Documentación"
     if actual not in opciones:
         actual = opciones[0]
     st.html("""

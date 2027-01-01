@@ -15256,7 +15256,7 @@ def analisis_rga_yacimiento():
 import navegacion as _navegacion
 
 # Actualiza tambien las sesiones abiertas que conservaron el menu anterior.
-if getattr(_navegacion, "VERSION_MENU", 0) != 7:
+if getattr(_navegacion, "VERSION_MENU", 0) != 9:
     importlib.invalidate_caches()
     _navegacion = importlib.reload(_navegacion)
 
@@ -17545,6 +17545,12 @@ elif vista == "Campañas 2011-2020":
     analisis_term()
 elif vista == "RMA 2011-2020":
     analisis_rma()
+
+elif vista == "Documentación":
+    from rma_avance import mostrar_documentacion
+
+    mostrar_documentacion(Path(__file__).resolve().parent, load_coord(),
+                          load_contorno_asignacion(), load_localizaciones())
 elif vista == "Producción Campo":
     produccion_total_campo()
 elif vista == "Agua Lab":
